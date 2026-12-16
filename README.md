@@ -2,7 +2,7 @@
 
 Official lightweight Python SDK for **OpenPIT by Ridire Research**.
 
-Query 35+ years of point-in-time (bitemporal) SEC & global equity data, survivorship-free index universes, 171 PIT FRED macro series, smart-money flows (13F, Form 4, short interest, dark pool), ML-ready Apache Parquet panels (up to 507 columns), and all 76 hosted Remote MCP tools from Python.
+Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 35+ years of SEC & global equity data, survivorship-free index universes, 171 PIT FRED macro series, smart-money flows (13F, Form 4, short interest, dark pool), ML-ready Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), and all 76 hosted Remote MCP tools.
 
 - **Website:** https://openpit.ridireresearch.com/
 - **Docs:** https://openpit.ridireresearch.com/docs/
@@ -49,7 +49,7 @@ with OpenPIT() as pit:
 
 ## Stream ML-Ready Parquet Panels
 
-Pull a 416-feature institutional PIT panel directly into Polars, pandas, PyArrow, or a local `.parquet` file in one API call:
+Pull a 416-feature (507-column) institutional PIT panel directly into Polars, pandas, PyArrow, ArcticDB, or a local `.parquet` file in one API call:
 
 ```python
 from openpit_client import OpenPIT

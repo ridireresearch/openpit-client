@@ -2,11 +2,10 @@
 
 Official lightweight Python SDK for **OpenPIT by Ridire Research**.
 
-Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 35+ years of SEC & global equity data, survivorship-free index universes, 171 PIT FRED macro series, smart-money flows (13F, Form 4, short interest, dark pool), ML-ready Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), and all 76 hosted Remote MCP tools.
+Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 35+ years of SEC & global equity data, survivorship-free index universes, 171 PIT FRED macro series, smart-money flows (13F, Form 4, short interest, dark pool), ML-ready Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), and **14 consolidated read-only MCP tools (backing all 76 research operations)**.
 
-- **Website:** https://openpit.ridireresearch.com/
-- **Docs:** https://openpit.ridireresearch.com/docs/
-- **Free 3-Day Trial Key:** https://openpit.ridireresearch.com/#demo
+- **Website & Free 3-Day Trial:** https://getopenpit.com
+- **Docs:** https://getopenpit.com/docs/
 - **Remote MCP Endpoint:** `https://api.ridireresearch.com/mcp`
 
 ## Installation
@@ -76,7 +75,7 @@ with OpenPIT() as pit:
     print(f"Saved {path}")
 ```
 
-## Call Any of the 76 Hosted OpenPIT MCP Tools from Python
+## Call Any of the 14 Consolidated MCP Tools (or 76 Underlying Operations) from Python
 
 Every tool exposed on the OpenPIT Remote MCP server (`https://api.ridireresearch.com/mcp`) can also be called directly from Python scripts, notebooks, or agent frameworks:
 

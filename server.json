@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "com.ridireresearch/openpit",
+  "title": "OpenPIT by Ridire Research",
+  "description": "Point-in-time SEC & global equity fundamentals, survivorship-free indices (1979-2026), 507-column ML Parquet panels, executable look-ahead leak guards, and 14 consolidated MCP tools (78 quant ops).",
+  "version": "0.2.0",
+  "websiteUrl": "https://getopenpit.com",
+  "repository": {
+    "url": "https://github.com/ridireresearch/openpit-client",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.ridireresearch.com/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <OPENPIT_API_KEY> (get a free 7-day trial key at https://getopenpit.com/)",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

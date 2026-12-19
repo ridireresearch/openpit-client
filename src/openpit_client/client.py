@@ -726,7 +726,7 @@ class OpenPIT:
         return tools if isinstance(tools, list) else []
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
-        """Invoke any of the 76 hosted OpenPIT MCP tools directly from Python.
+        """Invoke any of the 78 hosted OpenPIT MCP operations (or 14 facade tools) from Python.
 
         Automatically unwraps JSON text payloads returned by MCP tool calls.
         """
@@ -746,3 +746,17 @@ class OpenPIT:
                 except json.JSONDecodeError:
                     return text
         return res
+
+    def recommend_workflow(self, query: str, *, limit: int = 3) -> Any:
+        """Map a plain-English quant prompt to exact OpenPIT (tool, operation) calls & skills."""
+        return self.call_tool(
+            "discover_catalog",
+            {"operation": "recommend_workflow", "query": query, "limit": limit},
+        )
+
+    def audit_strategy(self, **options: Any) -> Any:
+        """Run OpenPIT's hosted deterministic research-integrity audit gate over MCP."""
+        return self.call_tool(
+            "run_backtest",
+            {"operation": "audit_strategy", "options": options},
+        )

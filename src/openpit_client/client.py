@@ -760,3 +760,39 @@ class OpenPIT:
             "run_backtest",
             {"operation": "audit_strategy", "options": options},
         )
+
+    def event_study(self, **options: Any) -> Any:
+        """Run OpenPIT's unified PIT Cumulative Abnormal Return (CAR) event-study engine."""
+        return self.call_tool(
+            "run_backtest",
+            {"operation": "event_study", "options": options},
+        )
+
+    def custom_formula_backtest(
+        self,
+        formula: str,
+        *,
+        region: str = "USA",
+        rebalance_freq: str = "quarterly",
+        transaction_cost_bps: float = 15.0,
+        regime_filter: str | None = None,
+        start_date: str = "2020-01-01",
+        end_date: str = "2026-01-01",
+        **extra_options: Any,
+    ) -> Any:
+        """Run OpenPIT's sandboxed AST custom alpha-formula backtester with auto audit gate."""
+        opts = {"formula": formula, **extra_options}
+        if regime_filter:
+            opts["regime_filter"] = regime_filter
+        return self.call_tool(
+            "run_backtest",
+            {
+                "operation": "custom_formula",
+                "region": region,
+                "rebalance_freq": rebalance_freq,
+                "transaction_cost_bps": transaction_cost_bps,
+                "start_date": start_date,
+                "end_date": end_date,
+                "options": opts,
+            },
+        )

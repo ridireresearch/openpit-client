@@ -14,19 +14,19 @@ Financial AI workflows face a **two-layer look-ahead trap**: overwritten histori
 pip install openpit-client
 ```
 
-## Bloomberg-Style `<GO>` Terminal CLI (`openpit`)
+## Interactive Terminal CLI (`openpit`)
 
 Installing `openpit-client` also installs the `openpit` interactive shell CLI (zero extra dependencies — supports `--as-of YYYY-MM-DD` and `--json`):
 
 ```bash
-openpit tearsheet AAPL                                      # DES/KG <GO>: company graph, KPIs, BICS/GEO, 13F
-openpit port NVDA:25 AMZN:25 AAPL:20 JPM:15 LLY:15          # PORT <GO>: VaR/CVaR, risk attr, 2008/2020/2022 stress
-openpit curve                                               # CRVF <GO>: Nominal/TIPS/Breakeven curves & butterfly
-openpit vol ^GSPC                                           # GV <GO>: 10D..252D vol cones, Garman-Klass & VRP
-openpit credit AAPL                                         # CRPR/CACS <GO>: Merton DTD, rating, Form 144 & buybacks
-openpit pharma LLY                                          # FDA LOE <GO>: Orange Book approved drugs & patent cliffs
-openpit earnings NVDA                                       # ERN <GO>: 1D move, gap/fade, 5D/21D PEAD & guidance
-openpit calendar NVDA AAPL LLY ABBV                         # EVTS <GO>: Watchlist earnings, ex-div & LOE calendar
+openpit tearsheet AAPL                                      # Company graph, sector KPIs, segments/GEO, 13F
+openpit port NVDA:25 AMZN:25 AAPL:20 JPM:15 LLY:15          # Portfolio VaR/CVaR, risk attr, 2008/2020/2022 stress
+openpit curve                                               # Nominal/TIPS/Breakeven yield curves & butterfly
+openpit vol ^GSPC                                           # 10D..252D vol cones, Garman-Klass OHLC & VRP
+openpit credit AAPL                                         # KMV-Merton DTD, rating, Form 144 & buybacks
+openpit pharma LLY                                          # FDA Orange Book approved drugs & patent LOE cliffs
+openpit earnings NVDA                                       # Earnings 1D move, gap/fade, 5D/21D PEAD & guidance
+openpit calendar NVDA AAPL LLY ABBV                         # Watchlist earnings, ex-div & patent LOE calendar
 openpit screen --universe SPX --china-min 15 --sort china_exposure_pct
 ```
 
@@ -133,7 +133,7 @@ from openpit_client import OpenPIT
 with OpenPIT() as pit:
     # All 11 GICS sector KPIs (Banks, REITs, SaaS, Energy, Utilities, Retail, Healthcare + FDA LOE, etc.)
     jpm = pit.industry_kpis(ticker="JPM", as_of="2026-03-01")
-    # 4-level GEO & 3-level revenue-standardized industry segments (BICS/RBICS equivalent)
+    # 4-level GEO & 3-level revenue-standardized industry segments
     amzn = pit.segment_analytics(ticker="AMZN", as_of="2026-03-01")
     # Portfolio look-through GEO (China/US/EMEA) & revenue-weighted sector attribution
     port = pit.portfolio_exposure(
@@ -151,7 +151,7 @@ with OpenPIT() as pit:
         include_geo_and_sector_kpis=True,
         response_format="polars",
     )
-    # PORT <GO> portfolio risk, VaR/CVaR, marginal risk contribution & 2008/2020/2022 crisis stress replays
+    # Institutional portfolio risk, VaR/CVaR, marginal risk contribution & 2008/2020/2022 crisis stress replays
     risk = pit.portfolio_risk(
         [{"ticker": "NVDA", "weight": 0.5}, {"ticker": "AMZN", "weight": 0.5}],
         as_of="2026-03-01",
@@ -159,12 +159,12 @@ with OpenPIT() as pit:
     # KMV-Merton Distance-to-Default & Form 144 / S-3 dilution radar
     credit = pit.merton_credit(ticker="F", as_of="2026-03-01")
     dil = pit.dilution_radar(ticker="AAPL", as_of="2026-03-01")
-    # ERN earnings reaction matrix & EVTS catalyst calendar
+    # Earnings reaction matrix (1D move / PEAD) & watchlist catalyst calendar
     ern = pit.earnings_analytics(ticker="NVDA", as_of="2026-03-01")
     cal = pit.catalyst_calendar(["NVDA", "AAPL", "LLY"], as_of="2026-03-01")
     # Cross-sector R&D velocity & patent/IP analytics
     ip = pit.patent_analytics(ticker="NVDA", as_of="2026-03-01")
-    # CRVF yield curve (Nominal/TIPS/Breakevens/Butterfly) & GV realized volatility cones/VRP
+    # Nominal/TIPS/Breakeven yield curves & realized volatility cones/VRP
     curve = pit.rates_curve(as_of="2026-03-01")
     vol = pit.volatility_analytics(symbol="^GSPC", as_of="2026-03-01")
 ```

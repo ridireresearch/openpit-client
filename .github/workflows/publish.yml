@@ -22,9 +22,6 @@ jobs:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/openpit-client
     permissions:
       id-token: write
     steps:

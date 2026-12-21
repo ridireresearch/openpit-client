@@ -12,7 +12,7 @@ from openpit_client.audit import (
 )
 from openpit_client.client import DEFAULT_BASE_URL, OpenPIT, OpenPITError
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 __all__ = [
     "AuditBundle",

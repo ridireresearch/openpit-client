@@ -3,6 +3,7 @@
 from openpit_client.audit import (
     AuditBundle,
     AuditReport,
+    EvaluationContract,
     GuardResult,
     assert_causal,
     audit_strategy_payload,
@@ -12,12 +13,13 @@ from openpit_client.audit import (
 )
 from openpit_client.client import DEFAULT_BASE_URL, OpenPIT, OpenPITError
 
-__version__ = "0.7.3"
+__version__ = "0.7.4"
 
 __all__ = [
     "AuditBundle",
     "AuditReport",
     "DEFAULT_BASE_URL",
+    "EvaluationContract",
     "GuardResult",
     "OpenPIT",
     "OpenPITError",

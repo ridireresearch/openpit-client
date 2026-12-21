@@ -26,6 +26,8 @@ Usage::
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import random
 from collections.abc import Callable, Mapping, Sequence
@@ -126,6 +128,49 @@ class GuardResult:
         return out
 
 
+@dataclass(frozen=True)
+class EvaluationContract:
+    """Explicit backtest accounting & evaluation contract (QuantCortex / arXiv:2611.39297).
+
+    Formalizes decision-to-execution timing, cash yield treatment, transaction cost model,
+    weight-drift vs. constant-mix rebalancing, and multiple-testing trial count so strategy
+    comparisons are reproducible and immune to silent accounting inversions.
+    """
+
+    decision_timing: Literal[
+        "close_to_next_close",
+        "close_to_next_open",
+        "open_to_close",
+        "rebalance_next_period",
+    ] = "close_to_next_close"
+    execution_lag_bars: int = 1
+    cash_yield_mode: Literal["zero", "risk_free_pit", "fixed_rate"] = "zero"
+    cash_annual_rate: float = 0.0
+    cost_model: Literal["two_way_linear_bps", "one_way_bps", "none"] = "two_way_linear_bps"
+    cost_bps: float = 15.0
+    rebalance_accounting: Literal["buy_and_hold_drift", "constant_mix_reset"] = "buy_and_hold_drift"
+    periods_per_year: int = 252
+    n_trials: int | None = None
+    pit_strict: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "decision_timing": self.decision_timing,
+            "execution_lag_bars": int(self.execution_lag_bars),
+            "cash_yield_mode": self.cash_yield_mode,
+            "cash_annual_rate": round(float(self.cash_annual_rate), 6),
+            "cost_model": self.cost_model,
+            "cost_bps": round(float(self.cost_bps), 4),
+            "rebalance_accounting": self.rebalance_accounting,
+            "periods_per_year": int(self.periods_per_year),
+            "n_trials": self.n_trials,
+            "pit_strict": bool(self.pit_strict),
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        payload["contract_hash"] = hashlib.sha256(canonical).hexdigest()[:16]
+        return payload
+
+
 @dataclass
 class AuditBundle:
     """Typed container holding strategy/backtest/panel artifacts for unified auditing."""
@@ -154,6 +199,14 @@ class AuditBundle:
     min_coverage_ratio: float = 0.80
     expected_start_date: str | None = None
     expected_end_date: str | None = None
+    # QuantCortex (arXiv:2611.39297) evaluation contract, accounting & multiple-testing inputs
+    contract: EvaluationContract | None = None
+    target_weights: Sequence[Mapping[str, float]] | Sequence[Sequence[float]] | None = None
+    asset_returns: Sequence[Mapping[str, float]] | Sequence[Sequence[float]] | None = None
+    cash_rate_annual: float = 0.045
+    n_trials: int | None = None
+    min_dsr: float = 0.95
+    max_timing_sharpe_inflation: float = 0.25
 
 
 @dataclass
@@ -161,6 +214,7 @@ class AuditReport:
     """Aggregated outcome of running OpenPIT research integrity guards."""
 
     results: dict[str, GuardResult]
+    contract: EvaluationContract | None = None
 
     def get(self, guard_name: str) -> GuardResult | None:
         return self.results.get(guard_name)
@@ -236,10 +290,13 @@ class AuditReport:
         return "\n".join(lines)
 
     def to_dict(self, required: Sequence[str] | None = None) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "gate": self.audit(required=required),
             "guards": {k: v.to_dict() for k, v in self.results.items()},
         }
+        if self.contract is not None:
+            out["evaluation_contract"] = self.contract.to_dict()
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -1379,6 +1436,411 @@ def guard_check_rf_scale(bundle: AuditBundle) -> GuardResult:
 
 
 # ---------------------------------------------------------------------------
+# QuantCortex (arXiv:2611.39297) Guards: Timing, Accounting Sensitivity & DSR
+# ---------------------------------------------------------------------------
+
+_EULER_MASCHERONI = 0.5772156649015329
+
+
+def _norm_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def _norm_ppf(p: float) -> float:
+    """Peter Acklam rational approximation to standard normal inverse CDF (error < 1.15e-9)."""
+    if p <= 0.0:
+        return -10.0
+    if p >= 1.0:
+        return 10.0
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+    plow = 0.02425
+    phigh = 1.0 - plow
+    if p < plow:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= phigh:
+        q = p - 0.5
+        r = q * q
+        return (
+            (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q
+        ) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
+
+
+def _extract_weight_return_matrices(
+    target_weights: Any,
+    asset_returns: Any,
+) -> tuple[list[list[float]], list[list[float]], list[str]] | None:
+    """Normalize (target_weights, asset_returns) from list-of-dicts or list-of-lists."""
+    if target_weights is None or asset_returns is None:
+        return None
+    w_seq = list(target_weights)
+    r_seq = list(asset_returns)
+    if len(w_seq) < 10 or len(r_seq) != len(w_seq):
+        return None
+    if isinstance(w_seq[0], Mapping) and isinstance(r_seq[0], Mapping):
+        keys = sorted({str(k) for row in w_seq for k in row.keys()} | {str(k) for row in r_seq for k in row.keys()})
+        if not keys:
+            return None
+        w_mat = [[float(row.get(k, 0.0)) for k in keys] for row in w_seq]
+        r_mat = [[float(row.get(k, 0.0)) for k in keys] for row in r_seq]
+        return w_mat, r_mat, keys
+    # List of numeric sequences
+    w_mat = [[float(v) for v in row] for row in w_seq]
+    r_mat = [[float(v) for v in row] for row in r_seq]
+    n_cols = len(w_mat[0])
+    if n_cols == 0 or any(len(row) != n_cols for row in w_mat) or any(len(row) != n_cols for row in r_mat):
+        return None
+    return w_mat, r_mat, [f"asset_{i}" for i in range(n_cols)]
+
+
+def _rmse(a: list[float], b: list[float]) -> float:
+    n = min(len(a), len(b))
+    if n == 0:
+        return float("inf")
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(n)) / n)
+
+
+def guard_check_execution_timing(bundle: AuditBundle) -> GuardResult:
+    """Guard #9 (QuantCortex): prove target weights earn returns ONLY after execution (T+1)."""
+    if bundle.contract is not None and bundle.contract.execution_lag_bars < 1:
+        return GuardResult(
+            guard="check_execution_timing",
+            status="FAIL",
+            message=(
+                f"EvaluationContract specifies execution_lag_bars={bundle.contract.execution_lag_bars} (< 1), "
+                "which credits decisions with same-bar returns already known at decision time."
+            ),
+            metrics={"execution_lag_bars": bundle.contract.execution_lag_bars},
+            remediation="Set EvaluationContract(execution_lag_bars=1) and lag target weights by >= 1 bar (w[t-1] * r[t]).",
+        )
+
+    mats = _extract_weight_return_matrices(bundle.target_weights, bundle.asset_returns)
+    if mats is None:
+        return GuardResult(
+            guard="check_execution_timing",
+            status="INCOMPLETE",
+            message="Provide aligned `target_weights` and `asset_returns` (>= 10 periods) to verify T+1 execution timing.",
+            remediation="Pass `target_weights` and `asset_returns` (list of dicts or 2D array) plus optional `returns`.",
+        )
+
+    w_mat, r_mat, asset_names = mats
+    t_len = len(w_mat)
+    n_assets = len(asset_names)
+
+    # Strictly causal T+1: weights chosen at close t-1 earn returns of period t
+    causal_r = [sum(w_mat[t - 1][j] * r_mat[t][j] for j in range(n_assets)) for t in range(1, t_len)]
+    # Illegal same-bar look-ahead: weights chosen at close t credited with period t returns
+    same_bar_r = [sum(w_mat[t][j] * r_mat[t][j] for j in range(n_assets)) for t in range(1, t_len)]
+
+    causal_m = _compute_perf_metrics(causal_r, periods_per_year=bundle.periods_per_year)
+    same_m = _compute_perf_metrics(same_bar_r, periods_per_year=bundle.periods_per_year)
+    c_sh = float(causal_m["sharpe"] or 0.0)
+    s_sh = float(same_m["sharpe"] or 0.0)
+    sh_infl = round(s_sh - c_sh, 4)
+    cagr_infl = round(float(same_m["cagr"] or 0.0) - float(causal_m["cagr"] or 0.0), 6)
+
+    reported = _to_float_list(bundle.returns)
+    metrics: dict[str, Any] = {
+        "periods": len(causal_r),
+        "assets": n_assets,
+        "causal_t_plus_1_sharpe": causal_m["sharpe"],
+        "same_bar_lookahead_sharpe": same_m["sharpe"],
+        "timing_sharpe_inflation": sh_infl,
+        "causal_t_plus_1_cagr": causal_m["cagr"],
+        "same_bar_lookahead_cagr": same_m["cagr"],
+        "timing_cagr_inflation": cagr_infl,
+    }
+
+    if reported is not None and len(reported) >= len(causal_r):
+        rep_aligned = reported[-len(causal_r) :]
+        rmse_causal = _rmse(rep_aligned, causal_r)
+        rmse_same = _rmse(rep_aligned, same_bar_r)
+        metrics["rmse_vs_causal"] = round(rmse_causal, 8)
+        metrics["rmse_vs_same_bar"] = round(rmse_same, 8)
+        # If reported series matches same-bar w[t]*r[t] much closer than causal w[t-1]*r[t]
+        if rmse_same < rmse_causal and rmse_same <= (0.25 * rmse_causal + 1e-6) and abs(s_sh - c_sh) > 0.05:
+            return GuardResult(
+                guard="check_execution_timing",
+                status="FAIL",
+                message=(
+                    f"Same-bar execution timing leak detected: reported returns match w[t]*r[t] "
+                    f"(RMSE={rmse_same:.6f}) instead of causal w[t-1]*r[t] (RMSE={rmse_causal:.6f}), "
+                    f"inflating Sharpe by {sh_infl:+.2f}."
+                ),
+                metrics=metrics,
+                remediation="Shift target weights forward by 1 bar (`weights.shift(1) * asset_returns`) before computing portfolio PnL.",
+            )
+
+    return GuardResult(
+        guard="check_execution_timing",
+        status="PASS",
+        message=(
+            f"Execution timing verified causal T+1 (causal Sharpe={c_sh:.2f} vs. same-bar={s_sh:.2f}, "
+            f"potential same-bar inflation={sh_infl:+.2f})."
+        ),
+        metrics=metrics,
+    )
+
+
+def guard_check_accounting_sensitivity(bundle: AuditBundle) -> GuardResult:
+    """Guard #10 (QuantCortex): test sensitivity to cash-yield treatment & buy-and-hold weight drift."""
+    mats = _extract_weight_return_matrices(bundle.target_weights, bundle.asset_returns)
+    if mats is None or len(mats[0]) < 12:
+        return GuardResult(
+            guard="check_accounting_sensitivity",
+            status="INCOMPLETE",
+            message="Provide aligned `target_weights` and `asset_returns` (>= 12 periods) to audit cash-yield & drift accounting.",
+            remediation="Pass `target_weights` and `asset_returns` so OpenPIT can replay zero-cash, T-bill cash, and drifted-weight accounting.",
+        )
+
+    w_mat, r_mat, asset_names = mats
+    t_len = len(w_mat)
+    n_assets = len(asset_names)
+    ppy = max(int(bundle.periods_per_year), 1)
+    cash_r_per_period = float(bundle.cash_rate_annual) / ppy
+    cost_rate = float(bundle.cost_floor_bps) / 10_000.0
+
+    zero_cash_r: list[float] = []
+    tbill_cash_r: list[float] = []
+    const_mix_net_r: list[float] = []
+    drift_net_r: list[float] = []
+    cash_weights: list[float] = []
+    drift_turnovers: list[float] = []
+    const_turnovers: list[float] = []
+
+    # Start with initial allocation w_mat[0]
+    w_held = list(w_mat[0])
+    for t in range(1, t_len):
+        w_prev_target = w_mat[t - 1]
+        r_t = r_mat[t]
+
+        # 1) Pure asset return at target weights (0% cash yield, 0 bps cost)
+        asset_ret = sum(w_prev_target[j] * r_t[j] for j in range(n_assets))
+        gross_inv = sum(abs(x) for x in w_prev_target)
+        cash_w = max(0.0, 1.0 - sum(w_prev_target))
+        cash_weights.append(cash_w)
+        zero_cash_r.append(asset_ret)
+
+        # 2) With T-bill cash yield on idle cash sleeve
+        tbill_cash_r.append(asset_ret + cash_w * cash_r_per_period)
+
+        # 3) Naive constant-mix turnover (ignores intra-period price drift)
+        cm_to = sum(abs(w_mat[t][j] - w_prev_target[j]) for j in range(n_assets))
+        const_turnovers.append(cm_to)
+        const_mix_net_r.append(asset_ret - cm_to * cost_rate)
+
+        # 4) Realistic buy-and-hold drifted weights between rebalances
+        port_growth = 1.0 + sum(w_held[j] * r_t[j] for j in range(n_assets))
+        if port_growth > 1e-6:
+            w_drifted = [w_held[j] * (1.0 + r_t[j]) / port_growth for j in range(n_assets)]
+        else:
+            w_drifted = list(w_held)
+        dr_to = sum(abs(w_mat[t][j] - w_drifted[j]) for j in range(n_assets))
+        drift_turnovers.append(dr_to)
+        drift_net_r.append(sum(w_held[j] * r_t[j] for j in range(n_assets)) - dr_to * cost_rate)
+        w_held = list(w_mat[t])
+        _ = gross_inv
+
+    m_zero = _compute_perf_metrics(zero_cash_r, periods_per_year=ppy)
+    m_tbill = _compute_perf_metrics(tbill_cash_r, periods_per_year=ppy)
+    m_cm = _compute_perf_metrics(const_mix_net_r, periods_per_year=ppy)
+    m_drift = _compute_perf_metrics(drift_net_r, periods_per_year=ppy)
+
+    sh_zero = float(m_zero["sharpe"] or 0.0)
+    sh_tbill = float(m_tbill["sharpe"] or 0.0)
+    sh_cm = float(m_cm["sharpe"] or 0.0)
+    sh_drift = float(m_drift["sharpe"] or 0.0)
+    avg_cash = sum(cash_weights) / len(cash_weights)
+    avg_cm_to = sum(const_turnovers) / len(const_turnovers)
+    avg_dr_to = sum(drift_turnovers) / len(drift_turnovers)
+
+    metrics = {
+        "avg_cash_weight": round(avg_cash, 4),
+        "cash_rate_annual": round(float(bundle.cash_rate_annual), 4),
+        "cost_floor_bps": float(bundle.cost_floor_bps),
+        "avg_constant_mix_turnover": round(avg_cm_to, 5),
+        "avg_drifted_turnover": round(avg_dr_to, 5),
+        "variants": {
+            "causal_zero_cash_gross": m_zero,
+            "causal_tbill_cash_gross": m_tbill,
+            "causal_constant_mix_net": m_cm,
+            "causal_buy_and_hold_drift_net": m_drift,
+        },
+        "cash_yield_sharpe_lift": round(sh_tbill - sh_zero, 4),
+        "drift_minus_constant_mix_sharpe": round(sh_drift - sh_cm, 4),
+    }
+
+    # Mirage 1: Cash-yield mirage (only positive because idle cash earns T-bills)
+    if avg_cash >= 0.20 and sh_zero <= 0.0 and sh_tbill >= 0.25:
+        return GuardResult(
+            guard="check_accounting_sensitivity",
+            status="FAIL",
+            message=(
+                f"Cash-yield accounting mirage: pure risky-asset Sharpe is {sh_zero:.2f} at 0% cash, "
+                f"lifting to {sh_tbill:.2f} only via {avg_cash:.0%} idle cash earning {bundle.cash_rate_annual:.1%}."
+            ),
+            metrics=metrics,
+            remediation="Report excess returns over the PIT risk-free rate and evaluate risky-sleeve alpha separately from idle cash.",
+        )
+
+    # Mirage 2: Weight-drift / cost collapse (positive gross or naive reset, collapses under real drifted turnover)
+    if (sh_zero > 0.20 or sh_cm > 0.20) and sh_drift <= float(bundle.min_net_sharpe):
+        return GuardResult(
+            guard="check_accounting_sensitivity",
+            status="FAIL",
+            message=(
+                f"Accounting-sensitive edge collapsed under realistic buy-and-hold weight drift + {bundle.cost_floor_bps:.0f} bps "
+                f"(gross Sharpe={sh_zero:.2f}, drifted net Sharpe={sh_drift:.2f}, avg drifted turnover={avg_dr_to:.2f})."
+            ),
+            metrics=metrics,
+            remediation="Account for drifted weights before rebalancing, widen no-trade bands, or slow rebalance cadence.",
+        )
+
+    return GuardResult(
+        guard="check_accounting_sensitivity",
+        status="PASS",
+        message=(
+            f"Strategy survives accounting sensitivity checks (zero-cash Sharpe={sh_zero:.2f}, "
+            f"T-bill Sharpe={sh_tbill:.2f}, drifted net Sharpe={sh_drift:.2f})."
+        ),
+        metrics=metrics,
+    )
+
+
+def guard_check_deflated_sharpe(bundle: AuditBundle) -> GuardResult:
+    """Guard #11 (QuantCortex / Bailey & Lopez de Prado): Multiple-testing Deflated Sharpe Ratio."""
+    rets = _to_float_list(bundle.returns)
+    n_trials = bundle.n_trials if bundle.n_trials is not None else (
+        bundle.contract.n_trials if bundle.contract is not None else None
+    )
+    if rets is None or len(rets) < 20 or n_trials is None:
+        return GuardResult(
+            guard="check_deflated_sharpe",
+            status="INCOMPLETE",
+            message="Provide `returns` (>= 20 periods) and `n_trials` (>= 1 strategy search trials) to compute Deflated Sharpe Ratio.",
+            remediation="Record total candidate strategies/hyperparameter trials tested in `n_trials` so DSR can correct for selection bias.",
+        )
+
+    if int(n_trials) < 1:
+        return GuardResult(
+            guard="check_deflated_sharpe",
+            status="FAIL",
+            message=f"Invalid n_trials={n_trials}; must be >= 1.",
+            metrics={"n_trials": n_trials},
+            remediation="Pass n_trials >= 1 reflecting total strategy configurations evaluated.",
+        )
+
+    t_len = len(rets)
+    ppy = max(int(bundle.periods_per_year), 1)
+    n_tr = int(n_trials)
+    mean_r = sum(rets) / t_len
+    var_r = sum((x - mean_r) ** 2 for x in rets) / (t_len - 1)
+    sd_r = math.sqrt(max(var_r, 0.0))
+    if sd_r <= 1e-12:
+        return GuardResult(
+            guard="check_deflated_sharpe",
+            status="FAIL",
+            message="Return series has near-zero variance; cannot evaluate Deflated Sharpe Ratio.",
+            metrics={"periods": t_len, "n_trials": n_tr},
+            remediation="Verify non-degenerate strategy return series.",
+        )
+
+    sr_per_period = mean_r / sd_r
+    ann_sr = sr_per_period * math.sqrt(ppy)
+
+    # Sample skewness & kurtosis (full kurtosis kappa; normal = 3.0)
+    m3 = sum(((x - mean_r) / sd_r) ** 3 for x in rets) / t_len
+    m4 = sum(((x - mean_r) / sd_r) ** 4 for x in rets) / t_len
+    excess_kurt = m4 - 3.0
+
+    # Expected maximum null Sharpe under N independent zero-skill trials of length T
+    if n_tr == 1:
+        e_max_z = 0.0
+    else:
+        e_max_z = (1.0 - _EULER_MASCHERONI) * _norm_ppf(1.0 - 1.0 / n_tr) + (
+            _EULER_MASCHERONI * _norm_ppf(1.0 - 1.0 / (n_tr * math.e))
+        )
+    sr0_per_period = e_max_z / math.sqrt(t_len)
+    sr0_ann = sr0_per_period * math.sqrt(ppy)
+
+    # Bailey & Lopez de Prado non-normal standard error of Sharpe ratio
+    denom_inner = max(1.0 - m3 * sr_per_period + ((m4 - 1.0) / 4.0) * (sr_per_period ** 2), 1e-9)
+    se_sr = math.sqrt(denom_inner / max(t_len - 1, 1))
+
+    psr = _norm_cdf(sr_per_period / se_sr)
+    dsr = _norm_cdf((sr_per_period - sr0_per_period) / se_sr)
+
+    metrics = {
+        "periods": t_len,
+        "periods_per_year": ppy,
+        "n_trials": n_tr,
+        "observed_ann_sharpe": round(ann_sr, 4),
+        "expected_max_null_ann_sharpe": round(sr0_ann, 4),
+        "skewness": round(m3, 4),
+        "excess_kurtosis": round(excess_kurt, 4),
+        "probabilistic_sharpe_ratio": round(psr, 4),
+        "deflated_sharpe_ratio": round(dsr, 4),
+        "min_dsr": round(float(bundle.min_dsr), 4),
+    }
+
+    if dsr < float(bundle.min_dsr):
+        return GuardResult(
+            guard="check_deflated_sharpe",
+            status="FAIL",
+            message=(
+                f"Multiple-testing overfitting risk: DSR={dsr:.3f} < {bundle.min_dsr:.2f} "
+                f"(observed Sharpe={ann_sr:.2f} vs. expected max null Sharpe={sr0_ann:.2f} across {n_tr} trials)."
+            ),
+            metrics=metrics,
+            remediation="Increase out-of-sample history, reduce hypothesis search space, or validate on an untouched region/holdout.",
+        )
+
+    return GuardResult(
+        guard="check_deflated_sharpe",
+        status="PASS",
+        message=(
+            f"Deflated Sharpe Ratio passed (DSR={dsr:.3f} >= {bundle.min_dsr:.2f}; "
+            f"observed Sharpe={ann_sr:.2f} vs. null hurdle={sr0_ann:.2f} across {n_tr} trials)."
+        ),
+        metrics=metrics,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Guard Registry & Public API
 # ---------------------------------------------------------------------------
 
@@ -1391,6 +1853,9 @@ _GUARD_REGISTRY: dict[str, Callable[[AuditBundle], GuardResult]] = {
     "stress_concentration": guard_stress_concentration,
     "stress_rebalance_shift": guard_stress_rebalance_shift,
     "check_rf_scale": guard_check_rf_scale,
+    "check_execution_timing": guard_check_execution_timing,
+    "check_accounting_sensitivity": guard_check_accounting_sensitivity,
+    "check_deflated_sharpe": guard_check_deflated_sharpe,
 }
 
 
@@ -1414,7 +1879,12 @@ def check(bundle: AuditBundle, *, guards: Sequence[str] | None = None) -> AuditR
     for name in names:
         fn = get_guard(name)
         results[name] = fn(bundle)
-    return AuditReport(results=results)
+    resolved_contract = bundle.contract or EvaluationContract(
+        cost_bps=float(bundle.cost_floor_bps),
+        periods_per_year=int(bundle.periods_per_year),
+        n_trials=bundle.n_trials,
+    )
+    return AuditReport(results=results, contract=resolved_contract)
 
 
 def assert_causal(
@@ -1460,19 +1930,34 @@ def audit_strategy_payload(
     min_coverage_ratio: float = 0.80,
     expected_start_date: str | None = None,
     expected_end_date: str | None = None,
+    target_weights: Sequence[Mapping[str, float]] | Sequence[Sequence[float]] | None = None,
+    asset_returns: Sequence[Mapping[str, float]] | Sequence[Sequence[float]] | None = None,
+    cash_rate_annual: float = 0.045,
+    n_trials: int | None = None,
+    min_dsr: float = 0.95,
+    contract: Mapping[str, Any] | None = None,
     required_guards: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Bounded, JSON-serializable strategy audit entry point for MCP `audit_strategy`.
 
     Never executes user-supplied code strings (`signal_fn` is local Python SDK only).
     Runs deterministic PIT timestamp, coverage, cost-curve, concentration, execution-shift,
-    and risk-free-scale guards with strict PASS / FAIL / INCOMPLETE -> PROMOTE / FAIL / WITHHELD.
+    risk-free-scale, execution-timing, accounting-sensitivity, and Deflated Sharpe guards
+    with explicit EvaluationContract hashing and strict PASS / FAIL / INCOMPLETE -> PROMOTE / FAIL / WITHHELD.
     """
     if returns is not None and len(returns) > MAX_REMOTE_RETURNS:
         raise ValueError(f"returns length ({len(returns)}) exceeds maximum allowed ({MAX_REMOTE_RETURNS}).")
     if shifted_returns is not None and len(shifted_returns) > MAX_REMOTE_RETURNS:
         raise ValueError(
             f"shifted_returns length ({len(shifted_returns)}) exceeds maximum allowed ({MAX_REMOTE_RETURNS})."
+        )
+    if target_weights is not None and len(target_weights) > MAX_REMOTE_RETURNS:
+        raise ValueError(
+            f"target_weights length ({len(target_weights)}) exceeds maximum allowed ({MAX_REMOTE_RETURNS})."
+        )
+    if asset_returns is not None and len(asset_returns) > MAX_REMOTE_RETURNS:
+        raise ValueError(
+            f"asset_returns length ({len(asset_returns)}) exceeds maximum allowed ({MAX_REMOTE_RETURNS})."
         )
     if entity_pnl is not None and len(entity_pnl) > MAX_REMOTE_ENTITY_PNL:
         raise ValueError(
@@ -1492,6 +1977,9 @@ def audit_strategy_payload(
         "stress_concentration",
         "stress_rebalance_shift",
         "check_rf_scale",
+        "check_execution_timing",
+        "check_accounting_sensitivity",
+        "check_deflated_sharpe",
     ]
     if required_guards is not None:
         unknown = [g for g in required_guards if g not in _GUARD_REGISTRY]
@@ -1500,6 +1988,21 @@ def audit_strategy_payload(
         eval_guards = list(dict.fromkeys([*remote_guards, *required_guards]))
     else:
         eval_guards = remote_guards
+
+    eval_contract: EvaluationContract | None = None
+    if contract is not None:
+        eval_contract = EvaluationContract(
+            decision_timing=str(contract.get("decision_timing", "close_to_next_close")),  # type: ignore[arg-type]
+            execution_lag_bars=int(contract.get("execution_lag_bars", 1)),
+            cash_yield_mode=str(contract.get("cash_yield_mode", "zero")),  # type: ignore[arg-type]
+            cash_annual_rate=float(contract.get("cash_annual_rate", 0.0)),
+            cost_model=str(contract.get("cost_model", "two_way_linear_bps")),  # type: ignore[arg-type]
+            cost_bps=float(contract.get("cost_bps", cost_floor_bps)),
+            rebalance_accounting=str(contract.get("rebalance_accounting", "buy_and_hold_drift")),  # type: ignore[arg-type]
+            periods_per_year=int(contract.get("periods_per_year", periods_per_year)),
+            n_trials=int(contract["n_trials"]) if contract.get("n_trials") is not None else n_trials,
+            pit_strict=bool(contract.get("pit_strict", True)),
+        )
 
     bundle = AuditBundle(
         returns=returns,
@@ -1524,12 +2027,18 @@ def audit_strategy_payload(
         min_coverage_ratio=float(min_coverage_ratio),
         expected_start_date=expected_start_date,
         expected_end_date=expected_end_date,
+        contract=eval_contract,
+        target_weights=target_weights,
+        asset_returns=asset_returns,
+        cash_rate_annual=float(cash_rate_annual),
+        n_trials=int(n_trials) if n_trials is not None else None,
+        min_dsr=float(min_dsr),
     )
     report = check(bundle, guards=eval_guards)
     out = report.to_dict(required=required_guards)
     out["sdk_note"] = (
         "For local Python signal_fn causal perturbation (`assert_causal`) and cross-entity "
-        "bleed (`assert_group_isolation`), run `from openpit.client.audit import AuditBundle, check`."
+        "bleed (`assert_group_isolation`), run `from openpit.client.audit import AuditBundle, EvaluationContract, check`."
     )
     return out
 
@@ -1538,6 +2047,7 @@ __all__ = [
     "AuditBundle",
     "AuditReport",
     "AuditVerdict",
+    "EvaluationContract",
     "GuardResult",
     "GuardStatus",
     "assert_causal",

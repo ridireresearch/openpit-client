@@ -2,7 +2,9 @@
 """OpenPIT Planted-Defect Leak Detection Benchmark (`openpit-leak-bench`).
 
 Pure Python stdlib (zero heavy dependencies required) — validates `openpit_client.audit`
-against 12 planted quant/PIT defects (target: 100% TPR) and 4 clean controls (target: 0% FPR).
+against 15 planted quant/PIT/accounting defects (target: 100% TPR) and 5 clean controls (target: 0% FPR),
+covering look-ahead leaks, restatements, cost collapse, same-bar timing leaks, cash-yield mirages,
+and multiple-testing Deflated Sharpe overfitting (QuantCortex / arXiv:2611.39297).
 
 Run directly::
 
@@ -27,7 +29,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from openpit_client.audit import AuditBundle, check
+from openpit_client.audit import AuditBundle, EvaluationContract, check
 
 
 def _build_synthetic_pit_panel(n_dates: int = 24, n_entities: int = 8) -> list[dict[str, Any]]:
@@ -213,6 +215,61 @@ def run_leak_benchmark() -> dict[str, Any]:
     _record_planted("same_bar_close_fill_fragility", "stress_rebalance_shift", AuditBundle(returns=[rng.gauss(0.014, 0.018) for _ in range(60)], shifted_returns=[rng.gauss(-0.002, 0.018) for _ in range(60)], periods_per_year=12))
     _record_planted("unscaled_annual_rf_trap", "check_rf_scale", AuditBundle(rf=0.05, rf_unit="per_period", periods_per_year=252))
 
+    # QuantCortex (arXiv:2611.39297) planted accounting & multiple-testing defects (#13-#15)
+    # 13) Same-bar weight-return timing leak: model picks winners AFTER observing today's return r[t]
+    qc_asset_rets = [
+        {"SPY": rng.gauss(0.002, 0.025), "QQQ": rng.gauss(0.003, 0.032), "TLT": rng.gauss(0.001, 0.020)}
+        for _ in range(48)
+    ]
+    leaky_weights = [
+        {k: (1.0 if k == max(row, key=row.get) else 0.0) for k in row}  # type: ignore[arg-type]
+        for row in qc_asset_rets
+    ]
+    same_bar_reported = [
+        sum(leaky_weights[t][k] * qc_asset_rets[t][k] for k in qc_asset_rets[t])
+        for t in range(1, len(qc_asset_rets))
+    ]
+    _record_planted(
+        "same_bar_weight_timing_leak",
+        "check_execution_timing",
+        AuditBundle(
+            target_weights=leaky_weights,
+            asset_returns=qc_asset_rets,
+            returns=same_bar_reported,
+            periods_per_year=12,
+        ),
+    )
+
+    # 14) Cash-yield accounting mirage: 75% idle cash earning 5% hides slightly negative risky-asset sleeve
+    mirage_asset_rets = [
+        {"EQA": rng.gauss(-0.001, 0.012), "EQB": rng.gauss(-0.0008, 0.012)}
+        for _ in range(48)
+    ]
+    mirage_weights = [{"EQA": 0.125, "EQB": 0.125} for _ in range(48)]
+    _record_planted(
+        "cash_yield_accounting_mirage",
+        "check_accounting_sensitivity",
+        AuditBundle(
+            target_weights=mirage_weights,
+            asset_returns=mirage_asset_rets,
+            cash_rate_annual=0.05,
+            periods_per_year=12,
+        ),
+    )
+
+    # 15) Multiple-testing data-mined Sharpe false positive (200 trials on modest 0.7 Sharpe over 60m)
+    mined_rets = [rng.gauss(0.0045, 0.024) for _ in range(60)]
+    _record_planted(
+        "multiple_testing_dsr_overfit",
+        "check_deflated_sharpe",
+        AuditBundle(
+            returns=mined_rets,
+            periods_per_year=12,
+            n_trials=200,
+            min_dsr=0.95,
+        ),
+    )
+
     clean_cases: list[dict[str, Any]] = []
 
     def _record_clean(case_id: str, guards: list[str], bundle: AuditBundle) -> None:
@@ -230,6 +287,37 @@ def run_leak_benchmark() -> dict[str, Any]:
         "clean_end_to_end_institutional_strategy",
         ["assert_causal", "assert_group_isolation", "check_pit_timestamps", "check_panel_coverage", "cost_curve", "stress_concentration", "stress_rebalance_shift", "check_rf_scale"],
         AuditBundle(panel=clean_rows, signal_fn=_clean_causal_momentum, feature_cols=["close", "revenue", "earnings_yield", "roe"], returns=robust_rets, shifted_returns=robust_shifted, turnover=0.25, rf=0.045, rf_unit="annualized", periods_per_year=12, cost_floor_bps=15.0, entity_pnl=broad_pnl),
+    )
+    # 5) Clean QuantCortex contract: strictly causal T+1 weights, positive asset alpha, low n_trials
+    clean_asset_rets = [
+        {"SPY": rng.gauss(0.012, 0.018), "QQQ": rng.gauss(0.015, 0.022), "TLT": rng.gauss(0.005, 0.012)}
+        for _ in range(60)
+    ]
+    clean_weights = [{"SPY": 0.45, "QQQ": 0.35, "TLT": 0.20} for _ in range(60)]
+    clean_causal_rets = [
+        sum(clean_weights[t - 1][k] * clean_asset_rets[t][k] for k in clean_asset_rets[t])
+        for t in range(1, len(clean_asset_rets))
+    ]
+    _record_clean(
+        "clean_quantcortex_evaluation_contract",
+        ["check_execution_timing", "check_accounting_sensitivity", "check_deflated_sharpe"],
+        AuditBundle(
+            target_weights=clean_weights,
+            asset_returns=clean_asset_rets,
+            returns=clean_causal_rets,
+            periods_per_year=12,
+            cost_floor_bps=15.0,
+            n_trials=2,
+            min_dsr=0.95,
+            contract=EvaluationContract(
+                decision_timing="close_to_next_close",
+                execution_lag_bars=1,
+                cash_yield_mode="zero",
+                cost_bps=15.0,
+                periods_per_year=12,
+                n_trials=2,
+            ),
+        ),
     )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

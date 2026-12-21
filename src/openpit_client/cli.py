@@ -1,4 +1,4 @@
-"""OpenPIT Institutional Terminal CLI — Bloomberg-style <GO> screens in your shell.
+"""OpenPIT Institutional Terminal CLI — interactive PIT research screens in your shell.
 
 Zero extra dependencies (pure Python + httpx via openpit-client). Works in any terminal
 with crisp emerald-and-obsidian ANSI tables, sparkbars, and ``--json`` scripting output.
@@ -172,9 +172,20 @@ def _cmd_port(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return payload
 
-    _header(st, "PORT", f"Portfolio Risk, Attribution & Crisis Stress ({len(holdings)} holdings)", args.as_of)
+    _header(st, "PORTFOLIO RISK", f"Portfolio Risk, Regime Attribution & Crisis Stress ({len(holdings)} holdings)", args.as_of)
     rs = risk.get("risk_summary", {})
     fs = risk.get("factor_sensitivities", {})
+    rg = risk.get("reliability_gate") or {}
+    if rg:
+        g_status = str(rg.get("status") or "VERIFIED")
+        g_badge = st.emerald(g_status) if g_status == "VERIFIED" else (st.red(g_status) if g_status == "ABSTAIN" else st.amber(g_status))
+        print(
+            f"  Reliability Gate: {g_badge}  |  "
+            f"Weight Coverage: {_fmt_pct(rg.get('weight_coverage_pct'), decimals=1)}  |  "
+            f"Lookback: {rg.get('lookback_trading_days')}d"
+        )
+        if rg.get("abstention_reason"):
+            print(f"  {st.red('ABSTAIN REASON:')} {rg['abstention_reason']}")
     print(
         f"  Ann Ret: {st.emerald(_fmt_pct(rs.get('annualized_return_pct'), signed=True))}  |  "
         f"Ann Vol: {st.amber(_fmt_pct(rs.get('annualized_volatility_pct')))}  |  "
@@ -191,6 +202,27 @@ def _cmd_port(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
         f"Div Ratio: {rs.get('diversification_ratio')}x  |  "
         f"DTL(10% ADV): {rs.get('weighted_days_to_liquidate_10pct_adv')}d"
     )
+
+    rcmp = risk.get("regime_risk_comparison") or {}
+    rvf = risk.get("risk_verdict_facts") or {}
+    if rcmp.get("calm_regime") and rcmp.get("stress_regime"):
+        cr, sr = rcmp["calm_regime"], rcmp["stress_regime"]
+        print(f"\n{st.bold('  CALM VS. STRESS REGIME RISK (ANTI-SURFACE-CALM)')}")
+        print(
+            f"    Calm ({cr.get('trading_days')}d):   Vol {_fmt_pct(cr.get('ann_vol_pct'))}  |  "
+            f"Avg Corr {cr.get('avg_pairwise_corr')}  |  Div Ratio {cr.get('diversification_ratio')}x"
+        )
+        print(
+            f"    Stress ({sr.get('trading_days')}d): Vol {st.red(_fmt_pct(sr.get('ann_vol_pct')))}  |  "
+            f"Avg Corr {st.amber(str(sr.get('avg_pairwise_corr')))}  |  Div Ratio {sr.get('diversification_ratio')}x"
+        )
+        print(
+            f"    Up/Down Beta: {rcmp.get('upside_beta')} / {rcmp.get('downside_beta')}  |  "
+            f"Corr Spike: {rcmp.get('correlation_spike_stress_minus_calm')}  |  "
+            f"Tail Fatness(99%): {rcmp.get('tail_fatness_ratio_99_vs_gaussian')}x Gaussian"
+        )
+        if rvf.get("surface_calm_warning"):
+            print(f"    {st.amber('SURFACE CALM WARNING:')} {rvf.get('surface_calm_reason')}")
 
     print(f"\n{st.bold('  RISK CONTRIBUTION BY HOLDING')}")
     for h in risk.get("holdings_risk_attribution", [])[:10]:
@@ -230,7 +262,7 @@ def _cmd_curve(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return rc
 
-    _header(st, "CRVF", f"US Treasury Nominal, Real TIPS & Breakeven Curves ({rc.get('curve_regime')})", args.as_of)
+    _header(st, "YIELD CURVE", f"US Treasury Nominal, Real TIPS & Breakeven Curves ({rc.get('curve_regime')})", args.as_of)
     print(f"  {'TENOR':8s} {'YIELD':>8s} {'1W':>8s} {'1M':>8s} {'3M':>8s} {'1Y':>8s} {'5Y PCT':>8s}")
     for row in rc.get("nominal_treasury_curve", []):
         def _bp(x: Any) -> str:
@@ -264,7 +296,7 @@ def _cmd_vol(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return va
 
-    _header(st, "GV", f"Realized Volatility Cones, OHLC Estimators & VRP — {va.get('target')}", args.as_of)
+    _header(st, "VOLATILITY", f"Realized Volatility Cones, OHLC Estimators & VRP — {va.get('target')}", args.as_of)
     o21 = va.get("ohlc_estimators_21d") or {}
     print(
         f"  21D Close: {st.emerald(_fmt_pct(o21.get('close_to_close_21d_pct')))}  |  "
@@ -297,7 +329,7 @@ def _cmd_credit(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return payload
 
-    _header(st, "CRPR / CACS", f"{tk} — Structural Credit (Merton DTD) & Dilution Radar", args.as_of)
+    _header(st, "CREDIT", f"{tk} — Structural Credit (Merton DTD) & Dilution Radar", args.as_of)
     mm = mc.get("merton_structural_model") or {}
     lv = mc.get("leverage_and_coverage") or {}
     print(
@@ -355,7 +387,7 @@ def _cmd_earnings(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return ea
 
-    _header(st, "ERN", f"{tk} — Earnings Reaction Matrix, Gap/Fade & PEAD", args.as_of)
+    _header(st, "EARNINGS", f"{tk} — Earnings Reaction Matrix, Gap/Fade & PEAD", args.as_of)
     sm = ea.get("summary") or {}
     print(
         f"  Session: {sm.get('dominant_session')}  |  "
@@ -383,7 +415,7 @@ def _cmd_calendar(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     if args.json:
         return cal
 
-    _header(st, "EVTS", f"Watchlist Catalyst Calendar ({len(tks)} tickers, +{args.horizon}d)", args.as_of)
+    _header(st, "CALENDAR", f"Watchlist Catalyst Calendar ({len(tks)} tickers, +{args.horizon}d)", args.as_of)
     for c in cal.get("catalysts", [])[:25]:
         ctype = f"{str(c['catalyst_type']):22s}"
         print(
@@ -420,7 +452,7 @@ def _cmd_screen(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
         return res
 
     rows = res.get("results", res) if isinstance(res, dict) else res
-    _header(st, "EQS", f"Equity Screener ({args.universe.upper()}, sort={args.sort})", args.as_of)
+    _header(st, "SCREENER", f"Equity Screener ({args.universe.upper()}, sort={args.sort})", args.as_of)
     print(f"  {'TICKER':8s} {'SECTOR':22s} {'P/E':>7s} {'CHINA%':>8s} {'RULE40':>8s} {'SBC%':>7s} {'F-SCR':>6s}")
     for r in (rows or [])[: args.limit]:
         print(

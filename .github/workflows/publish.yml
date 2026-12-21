@@ -17,6 +17,7 @@ jobs:
       - run: uv sync --extra dev --extra all
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python benchmarks/openpit_leak_bench.py
+      - run: uv run --no-sync python benchmarks/openpit_risk_bench.py
 
   publish:
     needs: test

@@ -1,4 +1,4 @@
-"""Unit tests for the openpit Terminal CLI (<GO> screens)."""
+"""Unit tests for the openpit Terminal CLI."""
 
 from __future__ import annotations
 
@@ -17,6 +17,24 @@ def test_cli_port_curve_vol_pharma_tearsheet(capsys: object) -> None:
             return httpx.Response(
                 200,
                 json={
+                    "reliability_gate": {
+                        "status": "VERIFIED",
+                        "weight_coverage_pct": 100.0,
+                        "lookback_trading_days": 252,
+                        "abstention_reason": None,
+                    },
+                    "regime_risk_comparison": {
+                        "calm_regime": {"trading_days": 210, "ann_vol_pct": 14.2, "avg_pairwise_corr": 0.22, "diversification_ratio": 1.48},
+                        "stress_regime": {"trading_days": 42, "ann_vol_pct": 39.8, "avg_pairwise_corr": 0.74, "diversification_ratio": 1.12},
+                        "upside_beta": 1.15,
+                        "downside_beta": 1.48,
+                        "correlation_spike_stress_minus_calm": 0.52,
+                        "tail_fatness_ratio_99_vs_gaussian": 1.41,
+                    },
+                    "risk_verdict_facts": {
+                        "surface_calm_warning": True,
+                        "surface_calm_reason": "pairwise correlation spikes +0.52 in stress days",
+                    },
                     "risk_summary": {
                         "annualized_return_pct": 18.6,
                         "annualized_volatility_pct": 26.6,
@@ -136,12 +154,14 @@ def test_cli_port_curve_vol_pharma_tearsheet(capsys: object) -> None:
     ) as pit:
         assert main(["--as-of", "2026-03-01", "--no-color", "port", "NVDA:50", "AMZN:50"], client=pit) == 0
         out_port = capsys.readouterr().out  # type: ignore[attr-defined]
-        assert "OPENPIT <PORT>" in out_port
+        assert "OPENPIT <PORTFOLIO RISK>" in out_port
+        assert "Reliability Gate: VERIFIED" in out_port
+        assert "SURFACE CALM WARNING:" in out_port
         assert "2020 COVID Crash" in out_port
 
         assert main(["--as-of", "2026-03-01", "--no-color", "curve"], client=pit) == 0
         out_curve = capsys.readouterr().out  # type: ignore[attr-defined]
-        assert "OPENPIT <CRVF>" in out_curve
+        assert "OPENPIT <YIELD CURVE>" in out_curve
         assert "+59.0 bps" in out_curve
 
         assert main(["--as-of", "2026-03-01", "--json", "vol", "^GSPC"], client=pit) == 0

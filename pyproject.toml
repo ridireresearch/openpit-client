@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openpit-client"
-version = "0.2.0"
+version = "0.7.0"
 description = "Official lightweight Python SDK for OpenPIT by Ridire Research: point-in-time SEC & global equity data, survivorship-free index universes, ML-ready Parquet panels, zero-dependency leak guards (openpit_client.audit), and Remote MCP tools."
 readme = "README.md"
 license = { text = "MIT" }
@@ -48,6 +48,9 @@ pandas = ["pandas>=2.0", "pyarrow>=14.0"]
 pyarrow = ["pyarrow>=14.0"]
 all = ["polars>=1.0", "pandas>=2.0", "pyarrow>=14.0"]
 dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+openpit = "openpit_client.cli:main"
 
 [project.urls]
 Homepage = "https://openpit.ridireresearch.com/"

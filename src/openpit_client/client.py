@@ -796,3 +796,319 @@ class OpenPIT:
                 "options": opts,
             },
         )
+
+    def industry_kpis(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        sector: str = "auto",
+        include_clinical_trials: bool = True,
+    ) -> dict[str, Any]:
+        """Query standardized PIT industry KPIs across all 11 GICS verticals."""
+        return self._post_json(
+            "/v1/research/industry-kpis",
+            {
+                "ticker": ticker,
+                "cik": cik,
+                "as_of": as_of,
+                "sector": sector,
+                "include_clinical_trials": include_clinical_trials,
+            },
+        )
+
+    def segment_analytics(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        segment_type: str | None = None,
+        duration_quarters: int = 4,
+        standardize_geo: bool = True,
+    ) -> dict[str, Any]:
+        """Query PIT multi-metric segment matrix + 4-level GEO & 3-level standardized industry mix (2009-2026)."""
+        return self._post_json(
+            "/v1/research/segments/analytics",
+            {
+                "ticker": ticker,
+                "cik": cik,
+                "as_of": as_of,
+                "segment_type": segment_type,
+                "duration_quarters": duration_quarters,
+                "standardize_geo": standardize_geo,
+            },
+        )
+
+    def portfolio_exposure(
+        self,
+        holdings: Sequence[dict[str, Any]],
+        *,
+        as_of: str,
+        normalize_weights: bool = True,
+    ) -> dict[str, Any]:
+        """Compute strict PIT look-through GEO & revenue-standardized industry exposures across a portfolio."""
+        return self._post_json(
+            "/v1/research/portfolio-exposure",
+            {
+                "holdings": list(holdings),
+                "as_of": as_of,
+                "normalize_weights": normalize_weights,
+            },
+        )
+
+    def company_graph(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        include_holders: bool = True,
+        include_debt: bool = True,
+        include_supply_chain: bool = True,
+        include_alt_catalysts: bool = True,
+        top_holders_limit: int = 10,
+    ) -> dict[str, Any]:
+        """Fetch a 1-call PIT Company Knowledge Graph (products/brands, segments, supply chain, debt, 13F/13D & catalysts)."""
+        return self._post_json(
+            "/v1/research/company-graph",
+            {
+                "ticker": ticker,
+                "cik": cik,
+                "as_of": as_of,
+                "include_holders": include_holders,
+                "include_debt": include_debt,
+                "include_supply_chain": include_supply_chain,
+                "include_alt_catalysts": include_alt_catalysts,
+                "top_holders_limit": top_holders_limit,
+            },
+        )
+
+    def factor_panel(
+        self,
+        *,
+        as_of_date: str,
+        universe: str | None = None,
+        ciks: Sequence[int] | None = None,
+        tickers: Sequence[str] | None = None,
+        include_smart_money: bool = True,
+        include_sector_zscores: bool = True,
+        include_geo_and_sector_kpis: bool = False,
+        response_format: PanelOutputFormat = "json",
+        output_path: str | Path | None = None,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> Any:
+        """Build a cross-sectional PIT factor panel (with optional GEO & sector KPIs) as JSON, Parquet, Polars, pandas, or PyArrow."""
+        wants_parquet = response_format != "json"
+        payload: dict[str, Any] = {
+            "as_of_date": as_of_date,
+            "universe": universe,
+            "ciks": list(ciks) if ciks is not None else None,
+            "tickers": list(tickers) if tickers is not None else None,
+            "include_smart_money": include_smart_money,
+            "include_sector_zscores": include_sector_zscores,
+            "include_geo_and_sector_kpis": include_geo_and_sector_kpis,
+            "response_format": "parquet" if wants_parquet else "json",
+            "offset": offset,
+            "limit": limit,
+        }
+        if not wants_parquet:
+            return self._post_json("/v1/research/factor-panel", payload)
+
+        resp = self._client.post(
+            "/v1/research/factor-panel",
+            json=_clean_params(payload),
+            headers=self._headers(
+                extra={"Accept": "application/vnd.apache.parquet, application/json"}
+            ),
+        )
+        if resp.status_code >= 400:
+            raise _extract_error(resp)
+        raw_bytes = resp.content
+        if output_path is not None:
+            dest = Path(output_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw_bytes)
+            if response_format == "parquet":
+                return dest
+        if response_format == "parquet":
+            return raw_bytes
+        if response_format == "polars":
+            import polars as pl
+
+            return pl.read_parquet(io.BytesIO(raw_bytes))
+        if response_format == "pandas":
+            import pandas as pd
+
+            return pd.read_parquet(io.BytesIO(raw_bytes))
+        if response_format == "pyarrow":
+            import pyarrow.parquet as pq
+
+            return pq.read_table(io.BytesIO(raw_bytes))
+        raise ValueError(f"Unsupported response_format: {response_format!r}")
+
+    def adjustment_factors(
+        self,
+        cusip_or_ticker: str,
+        *,
+        start_date: str,
+        end_date: str,
+        as_of_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch strict PIT daily price, volume, share-count, and total-return adjustment factors."""
+        return self._post_json(
+            "/v1/research/adjustment-factors",
+            {
+                "cusip_or_ticker": cusip_or_ticker,
+                "start_date": start_date,
+                "end_date": end_date,
+                "as_of_date": as_of_date,
+            },
+        )
+
+    def pharma_products(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        company_query: str | None = None,
+        drug_query: str | None = None,
+        as_of_date: str | None = None,
+        include_generics: bool = False,
+        include_discontinued: bool = False,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Query official FDA Orange Book approved drugs, patent expiration (LOE) cliffs, and generic competition."""
+        return self._post_json(
+            "/v1/research/alt/pharma-products",
+            {
+                "ticker": ticker,
+                "cik": cik,
+                "company_query": company_query,
+                "drug_query": drug_query,
+                "as_of_date": as_of_date,
+                "include_generics": include_generics,
+                "include_discontinued": include_discontinued,
+                "limit": limit,
+            },
+        )
+
+    def portfolio_risk(
+        self,
+        holdings: Sequence[dict[str, Any]],
+        *,
+        as_of: str,
+        lookback_days: int = 252,
+        benchmark: str = "^GSPC",
+        portfolio_nav_usd: float = 10_000_000.0,
+        normalize_weights: bool = True,
+        include_crisis_stress: bool = True,
+    ) -> dict[str, Any]:
+        """PORT <GO> PIT portfolio risk, VaR/CVaR, factor betas, liquidity & crisis stress replays."""
+        return self._post_json(
+            "/v1/research/portfolio-risk",
+            {
+                "holdings": list(holdings),
+                "as_of": as_of,
+                "lookback_days": lookback_days,
+                "benchmark": benchmark,
+                "portfolio_nav_usd": portfolio_nav_usd,
+                "normalize_weights": normalize_weights,
+                "include_crisis_stress": include_crisis_stress,
+            },
+        )
+
+    def merton_credit(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+    ) -> dict[str, Any]:
+        """Compute PIT KMV-Merton Distance-to-Default, 1Y PD, synthetic credit rating & 424B bond filings."""
+        return self._post_json(
+            "/v1/research/forensics/merton-credit",
+            {"ticker": ticker, "cik": cik, "as_of": as_of},
+        )
+
+    def dilution_radar(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        lookback_days: int = 730,
+    ) -> dict[str, Any]:
+        """Track PIT Form 144 pre-sale notices, S-3 shelves, 424B5 offerings & Buyback vs SBC efficiency."""
+        return self._post_json(
+            "/v1/research/forensics/dilution-radar",
+            {"ticker": ticker, "cik": cik, "as_of": as_of, "lookback_days": lookback_days},
+        )
+
+    def earnings_analytics(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        limit: int = 16,
+    ) -> dict[str, Any]:
+        """ERN <GO> PIT earnings reaction matrix (1D move, gap/fade, 5D/21D PEAD, BMO/AMC & guidance)."""
+        return self._post_json(
+            "/v1/research/earnings/analytics",
+            {"ticker": ticker, "cik": cik, "as_of": as_of, "limit": limit},
+        )
+
+    def catalyst_calendar(
+        self,
+        tickers: Sequence[str],
+        *,
+        as_of: str,
+        horizon_days: int = 120,
+    ) -> dict[str, Any]:
+        """EVTS <GO> PIT watchlist catalyst calendar (earnings cadence, ex-dividends & FDA LOE cliffs)."""
+        return self._post_json(
+            "/v1/research/catalysts/calendar",
+            {"tickers": list(tickers), "as_of": as_of, "horizon_days": horizon_days},
+        )
+
+    def patent_analytics(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        years: int = 5,
+    ) -> dict[str, Any]:
+        """Cross-sector PIT R&D velocity, XBRL patent/IP balance-sheet metrics, FDA & USPTO patents."""
+        return self._post_json(
+            "/v1/research/alt/patents",
+            {"ticker": ticker, "cik": cik, "as_of": as_of, "years": years},
+        )
+
+    def rates_curve(self, *, as_of: str) -> dict[str, Any]:
+        """CRVF <GO> PIT Nominal/Real TIPS/Breakeven Yield Curves, Spreads, Butterfly & Credit Cycle."""
+        return self._post_json("/v1/research/macro/rates-curve", {"as_of": as_of})
+
+    def volatility_analytics(
+        self,
+        *,
+        ticker: str | None = None,
+        cusip: str | None = None,
+        symbol: str | None = None,
+        as_of: str,
+        lookback_years: int = 5,
+    ) -> dict[str, Any]:
+        """GV <GO> PIT Realized Vol Cones (10D..252D), Parkinson/Garman-Klass OHLC Vol, VRP & Stock-Bond Corr."""
+        return self._post_json(
+            "/v1/research/prices/volatility",
+            {
+                "ticker": ticker,
+                "cusip": cusip,
+                "symbol": symbol,
+                "as_of": as_of,
+                "lookback_years": lookback_years,
+            },
+        )

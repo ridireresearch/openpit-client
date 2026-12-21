@@ -2,7 +2,7 @@
 
 Official lightweight Python SDK for **OpenPIT by Ridire Research**.
 
-Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 38+ years of SEC & global equity data, survivorship-free index universes, 171 PIT FRED macro series, smart-money flows (13F, Form 4, short interest, dark pool), ML-ready Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), zero-dependency executable leak guards (`openpit_client.audit`), and **14 consolidated read-only MCP tools (backing all 78 research operations)**.
+Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 38+ years of SEC & global equity data, all 11 GICS industry KPIs, 4-level GEO & 3-level revenue-standardized industry segments, look-through portfolio attribution, 1-call PIT company knowledge graphs, FDA Orange Book drug/LOE cliffs, survivorship-free index universes, 215 PIT macro series (724k ALFRED vintages), 214 benchmarks (1885–2026), smart-money flows (13F, Form 4, short interest, dark pool), ML-ready & factor Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), zero-dependency executable leak guards (`openpit_client.audit`), and **14 consolidated read-only MCP tools (backing all 94 research operations)**.
 
 - **Website & Free 7-Day Trial:** https://getopenpit.com
 - **Docs:** https://getopenpit.com/docs/
@@ -12,6 +12,22 @@ Financial AI workflows face a **two-layer look-ahead trap**: overwritten histori
 
 ```bash
 pip install openpit-client
+```
+
+## Bloomberg-Style `<GO>` Terminal CLI (`openpit`)
+
+Installing `openpit-client` also installs the `openpit` interactive shell CLI (zero extra dependencies — supports `--as-of YYYY-MM-DD` and `--json`):
+
+```bash
+openpit tearsheet AAPL                                      # DES/KG <GO>: company graph, KPIs, BICS/GEO, 13F
+openpit port NVDA:25 AMZN:25 AAPL:20 JPM:15 LLY:15          # PORT <GO>: VaR/CVaR, risk attr, 2008/2020/2022 stress
+openpit curve                                               # CRVF <GO>: Nominal/TIPS/Breakeven curves & butterfly
+openpit vol ^GSPC                                           # GV <GO>: 10D..252D vol cones, Garman-Klass & VRP
+openpit credit AAPL                                         # CRPR/CACS <GO>: Merton DTD, rating, Form 144 & buybacks
+openpit pharma LLY                                          # FDA LOE <GO>: Orange Book approved drugs & patent cliffs
+openpit earnings NVDA                                       # ERN <GO>: 1D move, gap/fade, 5D/21D PEAD & guidance
+openpit calendar NVDA AAPL LLY ABBV                         # EVTS <GO>: Watchlist earnings, ex-div & LOE calendar
+openpit screen --universe SPX --china-min 15 --sort china_exposure_pct
 ```
 
 Install optional DataFrame extras for zero-copy Parquet loading:
@@ -109,7 +125,51 @@ print(
 
 Every guard emits `PASS`, `FAIL`, or `INCOMPLETE` with structured remediation hints and rolls up to `PROMOTE`, `FAIL`, or `WITHHELD` (missing inputs never silently pass).
 
-## Call Any of the 14 Consolidated MCP Tools (or 78 Underlying Operations) from Python
+## Industry KPIs, Look-Through Exposure, Knowledge Graph & FDA LOE Cliffs
+
+```python
+from openpit_client import OpenPIT
+
+with OpenPIT() as pit:
+    # All 11 GICS sector KPIs (Banks, REITs, SaaS, Energy, Utilities, Retail, Healthcare + FDA LOE, etc.)
+    jpm = pit.industry_kpis(ticker="JPM", as_of="2026-03-01")
+    # 4-level GEO & 3-level revenue-standardized industry segments (BICS/RBICS equivalent)
+    amzn = pit.segment_analytics(ticker="AMZN", as_of="2026-03-01")
+    # Portfolio look-through GEO (China/US/EMEA) & revenue-weighted sector attribution
+    port = pit.portfolio_exposure(
+        [{"ticker": "NVDA", "weight": 0.5}, {"ticker": "AMZN", "weight": 0.5}],
+        as_of="2026-03-01",
+    )
+    # 1-call PIT Company Knowledge Graph (products/brands, segments, supply chain, debt, 13F/13D)
+    graph = pit.company_graph(ticker="AAPL", as_of="2026-03-01")
+    # Official FDA Orange Book approved drugs, patent expiration (LOE) cliffs & generic counts
+    lly = pit.pharma_products(ticker="LLY", as_of_date="2026-03-01")
+    # Factor panel with GEO & sector KPIs streamed directly into Polars via Parquet
+    fp = pit.factor_panel(
+        as_of_date="2026-03-01",
+        universe="SPX",
+        include_geo_and_sector_kpis=True,
+        response_format="polars",
+    )
+    # PORT <GO> portfolio risk, VaR/CVaR, marginal risk contribution & 2008/2020/2022 crisis stress replays
+    risk = pit.portfolio_risk(
+        [{"ticker": "NVDA", "weight": 0.5}, {"ticker": "AMZN", "weight": 0.5}],
+        as_of="2026-03-01",
+    )
+    # KMV-Merton Distance-to-Default & Form 144 / S-3 dilution radar
+    credit = pit.merton_credit(ticker="F", as_of="2026-03-01")
+    dil = pit.dilution_radar(ticker="AAPL", as_of="2026-03-01")
+    # ERN earnings reaction matrix & EVTS catalyst calendar
+    ern = pit.earnings_analytics(ticker="NVDA", as_of="2026-03-01")
+    cal = pit.catalyst_calendar(["NVDA", "AAPL", "LLY"], as_of="2026-03-01")
+    # Cross-sector R&D velocity & patent/IP analytics
+    ip = pit.patent_analytics(ticker="NVDA", as_of="2026-03-01")
+    # CRVF yield curve (Nominal/TIPS/Breakevens/Butterfly) & GV realized volatility cones/VRP
+    curve = pit.rates_curve(as_of="2026-03-01")
+    vol = pit.volatility_analytics(symbol="^GSPC", as_of="2026-03-01")
+```
+
+## Call Any of the 14 Consolidated MCP Tools (or 94 Underlying Operations) from Python
 
 Every tool exposed on the OpenPIT Remote MCP server (`https://api.ridireresearch.com/mcp`) can also be called directly from Python scripts, notebooks, or agent frameworks:
 

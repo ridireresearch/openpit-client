@@ -30,6 +30,7 @@ import hashlib
 import json
 import math
 import random
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -207,6 +208,9 @@ class AuditBundle:
     n_trials: int | None = None
     min_dsr: float = 0.95
     max_timing_sharpe_inflation: float = 0.25
+    # Engelberg et al. (arXiv:2612.05165) Entity Neutering residual-leakage audit inputs
+    blind_texts: Any = None
+    max_residual_leaks: int = 0
 
 
 @dataclass
@@ -1840,6 +1844,112 @@ def guard_check_deflated_sharpe(bundle: AuditBundle) -> GuardResult:
     )
 
 
+_BLIND_ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b")
+_BLIND_CAL_YEAR_RE = re.compile(r"\b(?:FY\s*)?(?:199\d|20[0-2]\d)\b", re.IGNORECASE)
+_BLIND_EDGAR_RE = re.compile(r"(?:sec\.gov/Archives|\b\d{10}-\d{2}-\d{6}\b|\bcik\s*[:=]\s*\d{4,10}\b)", re.IGNORECASE)
+_BLIND_CORP_SUFFIX_RE = re.compile(
+    r"\b[A-Z][A-Za-z0-9&\-\s]{1,35}\b(?:Inc\.|Corp\.|Corporation|Ltd\.|PLC|Holdings|LLC)\b"
+)
+_BLIND_DOLLAR_FINGERPRINT_RE = re.compile(
+    r"\$\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:trillion|billion|million|thousand|[BMT])\b",
+    re.IGNORECASE,
+)
+
+
+def _collect_strings_recursive(obj: Any, out: list[str], *, max_items: int = 20_000) -> None:
+    if len(out) >= max_items:
+        return
+    if isinstance(obj, str):
+        if obj.strip():
+            out.append(obj)
+    elif isinstance(obj, Mapping):
+        for k, v in obj.items():
+            # Skip audit metadata notes themselves so they don't self-trigger
+            if str(k) == "_blind_evaluation":
+                continue
+            _collect_strings_recursive(v, out, max_items=max_items)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_strings_recursive(item, out, max_items=max_items)
+
+
+def guard_check_blind_neutering(bundle: AuditBundle) -> GuardResult:
+    """Guard #12 (Engelberg et al. / arXiv:2612.05165): scan blinded LLM inputs for residual leaks."""
+    target = bundle.blind_texts
+    if target is None:
+        return GuardResult(
+            guard="check_blind_neutering",
+            status="INCOMPLETE",
+            message="Provide `blind_texts` (neutered strings, dict, or JSON payload) to verify zero residual identity/date leaks.",
+            remediation="Pass `blind_texts` (e.g., payload returned with `options={'anonymize': 'strict'}`) before sending to an LLM.",
+        )
+
+    texts: list[str] = []
+    _collect_strings_recursive(target, texts)
+    if not texts:
+        return GuardResult(
+            guard="check_blind_neutering",
+            status="INCOMPLETE",
+            message="No non-empty strings found inside `blind_texts`.",
+            remediation="Provide neutered text passages or JSON payloads in `blind_texts`.",
+        )
+
+    counts = {
+        "iso_dates": 0,
+        "calendar_years": 0,
+        "edgar_or_cik_ids": 0,
+        "corporate_entity_names": 0,
+        "dollar_fingerprints": 0,
+    }
+    samples: list[dict[str, str]] = []
+
+    def _scan(kind: str, pattern: re.Pattern[str], txt: str) -> None:
+        for m in pattern.finditer(txt):
+            counts[kind] += 1
+            if len(samples) < 10:
+                samples.append({"leak_type": kind, "match": m.group(0)[:80]})
+
+    for txt in texts:
+        _scan("iso_dates", _BLIND_ISO_DATE_RE, txt)
+        # Strip ISO dates before counting standalone calendar years to avoid double-counting
+        no_iso = _BLIND_ISO_DATE_RE.sub(" ", txt)
+        _scan("calendar_years", _BLIND_CAL_YEAR_RE, no_iso)
+        _scan("edgar_or_cik_ids", _BLIND_EDGAR_RE, txt)
+        _scan("corporate_entity_names", _BLIND_CORP_SUFFIX_RE, txt)
+        _scan("dollar_fingerprints", _BLIND_DOLLAR_FINGERPRINT_RE, txt)
+
+    total_leaks = sum(counts.values())
+    metrics: dict[str, Any] = {
+        "strings_scanned": len(texts),
+        "total_residual_leaks": total_leaks,
+        "max_allowed_leaks": int(bundle.max_residual_leaks),
+        "leak_counts_by_type": counts,
+        "sample_leaks": samples,
+    }
+
+    if total_leaks > int(bundle.max_residual_leaks):
+        non_zero = ", ".join(f"{k}={v}" for k, v in counts.items() if v > 0)
+        return GuardResult(
+            guard="check_blind_neutering",
+            status="FAIL",
+            message=(
+                f"Residual LLM re-identification leakage detected ({total_leaks} match(es): {non_zero})."
+            ),
+            metrics=metrics,
+            remediation=(
+                "Re-fetch with `options={'anonymize': 'strict'}` (Entity Neutering) to relativize dates/years, "
+                "mask corporate/product/executive names, and rescale/redact dollar fingerprints."
+            ),
+        )
+
+    return GuardResult(
+        guard="check_blind_neutering",
+        status="PASS",
+        message=f"Blinded input passed Entity Neutering audit ({len(texts)} strings scanned, 0 residual leaks).",
+        metrics=metrics,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Guard Registry & Public API
 # ---------------------------------------------------------------------------
@@ -1856,6 +1966,7 @@ _GUARD_REGISTRY: dict[str, Callable[[AuditBundle], GuardResult]] = {
     "check_execution_timing": guard_check_execution_timing,
     "check_accounting_sensitivity": guard_check_accounting_sensitivity,
     "check_deflated_sharpe": guard_check_deflated_sharpe,
+    "check_blind_neutering": guard_check_blind_neutering,
 }
 
 
@@ -1935,6 +2046,8 @@ def audit_strategy_payload(
     cash_rate_annual: float = 0.045,
     n_trials: int | None = None,
     min_dsr: float = 0.95,
+    blind_texts: Any = None,
+    max_residual_leaks: int = 0,
     contract: Mapping[str, Any] | None = None,
     required_guards: Sequence[str] | None = None,
 ) -> dict[str, Any]:
@@ -1980,6 +2093,7 @@ def audit_strategy_payload(
         "check_execution_timing",
         "check_accounting_sensitivity",
         "check_deflated_sharpe",
+        "check_blind_neutering",
     ]
     if required_guards is not None:
         unknown = [g for g in required_guards if g not in _GUARD_REGISTRY]
@@ -2033,6 +2147,8 @@ def audit_strategy_payload(
         cash_rate_annual=float(cash_rate_annual),
         n_trials=int(n_trials) if n_trials is not None else None,
         min_dsr=float(min_dsr),
+        blind_texts=blind_texts,
+        max_residual_leaks=int(max_residual_leaks),
     )
     report = check(bundle, guards=eval_guards)
     out = report.to_dict(required=required_guards)

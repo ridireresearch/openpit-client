@@ -9,7 +9,7 @@ from openpit_client import AuditBundle, EvaluationContract, audit_strategy_paylo
 
 def test_sdk_guard_registry_and_contract() -> None:
     guards = list_guards()
-    assert len(guards) == 11
+    assert len(guards) == 12
     for g in ("check_execution_timing", "check_accounting_sensitivity", "check_deflated_sharpe"):
         assert g in guards
     c = EvaluationContract(cost_bps=15.0, n_trials=3).to_dict()

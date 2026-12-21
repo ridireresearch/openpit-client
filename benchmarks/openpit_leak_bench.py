@@ -2,9 +2,10 @@
 """OpenPIT Planted-Defect Leak Detection Benchmark (`openpit-leak-bench`).
 
 Pure Python stdlib (zero heavy dependencies required) — validates `openpit_client.audit`
-against 15 planted quant/PIT/accounting defects (target: 100% TPR) and 5 clean controls (target: 0% FPR),
-covering look-ahead leaks, restatements, cost collapse, same-bar timing leaks, cash-yield mirages,
-and multiple-testing Deflated Sharpe overfitting (QuantCortex / arXiv:2611.39297).
+against 16 planted quant/PIT/accounting/LLM-leakage defects (target: 100% TPR) and 6 clean controls
+(target: 0% FPR), covering look-ahead leaks, restatements, cost collapse, same-bar timing leaks,
+cash-yield mirages, multiple-testing DSR overfitting (arXiv:2611.39297), and residual LLM Entity
+Neutering leakage (Engelberg et al., arXiv:2612.05165).
 
 Run directly::
 
@@ -270,6 +271,20 @@ def run_leak_benchmark() -> dict[str, Any]:
         ),
     )
 
+    # 16) Residual LLM Entity Neutering leakage (Engelberg et al., arXiv:2612.05165)
+    _record_planted(
+        "leaky_unneutered_llm_text",
+        "check_blind_neutering",
+        AuditBundle(
+            blind_texts={
+                "entity": "ENTITY_001",
+                "as_of": "2021-03-15",
+                "headline": "ENTITY_001 (formerly Acme Holdings Corp.) reported FY2020 revenue of $73.62 billion",
+                "filing": "https://www.sec.gov/Archives/edgar/data/51143/000155837021001577/",
+            }
+        ),
+    )
+
     clean_cases: list[dict[str, Any]] = []
 
     def _record_clean(case_id: str, guards: list[str], bundle: AuditBundle) -> None:
@@ -317,6 +332,20 @@ def run_leak_benchmark() -> dict[str, Any]:
                 periods_per_year=12,
                 n_trials=2,
             ),
+        ),
+    )
+    # 6) Clean strict Entity-Neutered LLM input (Engelberg et al., arXiv:2612.05165)
+    _record_clean(
+        "clean_strict_neutered_llm_input",
+        ["check_blind_neutering"],
+        AuditBundle(
+            blind_texts={
+                "entity": "ENTITY_001",
+                "as_of": "DAY_+0",
+                "headline": "ENTITY_001 reported FY_-1 revenue of [$AMOUNT_REDACTED] with 19.6% YoY growth in PRODUCT_001",
+                "filing": "[REDACTED_FOR_BLIND_EVAL]",
+                "gross_margin_pct": 64.2,
+            }
         ),
     )
 

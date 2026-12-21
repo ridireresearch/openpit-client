@@ -9,7 +9,7 @@ from openpit_client.audit import AuditBundle, assert_causal, check, list_guards
 
 
 def test_audit_exports_and_causal_guard() -> None:
-    assert len(list_guards()) == 11
+    assert len(list_guards()) == 12
     rows = [
         {"ticker": "AAPL", "as_of_date": f"2023-{m:02d}-28", "close": 100.0 + 3.0 * m}
         for m in range(1, 13)

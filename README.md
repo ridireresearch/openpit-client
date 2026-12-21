@@ -2,7 +2,7 @@
 
 Official lightweight Python SDK for **OpenPIT by Ridire Research**.
 
-Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 38+ years of SEC & global equity data, all 11 GICS industry KPIs, 4-level GEO & 3-level revenue-standardized industry segments, look-through portfolio attribution, 1-call PIT company knowledge graphs, FDA Orange Book drug/LOE cliffs, survivorship-free index universes, 215 PIT macro series (724k ALFRED vintages), 214 benchmarks (1885–2026), smart-money flows (13F, Form 4, short interest, dark pool), ML-ready & factor Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), zero-dependency executable leak guards (`openpit_client.audit`), and **14 consolidated read-only MCP tools (backing all 94 research operations)**.
+Financial AI workflows face a **two-layer look-ahead trap**: overwritten historical databases *and* LLM weights that already memorized past market outcomes. OpenPIT solves both by enforcing strict bitemporal PIT visibility at the schema layer while letting Claude, Codex, Gemini, or Python orchestrate deterministic quantitative pipelines over 38+ years of SEC & global equity data, all 11 GICS industry KPIs, 4-level GEO & 3-level revenue-standardized industry segments, cost-input pricing power, 3-pillar thematic triangulation, automated dataset SLA monitoring, look-through portfolio attribution, 1-call PIT company knowledge graphs, FDA Orange Book drug/LOE cliffs, survivorship-free index universes, 215 PIT macro series (724k ALFRED vintages), 214 benchmarks (1885–2026), smart-money flows (13F, Form 4, short interest, dark pool), ML-ready & factor Apache Parquet panels (up to 507 columns for Polars, pandas, PyArrow & ArcticDB), 13 zero-dependency executable leak & signal-additivity guards (`openpit_client.audit`), and **14 consolidated read-only MCP tools (backing all 97 research operations)**.
 
 - **Website & Free 7-Day Trial:** https://getopenpit.com
 - **Docs:** https://getopenpit.com/docs/
@@ -27,6 +27,9 @@ openpit credit AAPL                                         # KMV-Merton DTD, ra
 openpit pharma LLY                                          # FDA Orange Book approved drugs & patent LOE cliffs
 openpit earnings NVDA                                       # Earnings 1D move, gap/fade, 5D/21D PEAD & guidance
 openpit calendar NVDA AAPL LLY ABBV                         # Watchlist earnings, ex-div & patent LOE calendar
+openpit cost DAL                                            # Cost-input margin sensitivity & pricing-power score
+openpit theme AI NVDA MSFT AMZN IBM UPS                     # 3-pillar theme triangulation (hype vs. reality)
+openpit health                                              # Automated dataset freshness SLAs & anomaly audit
 openpit screen --universe SPX --china-min 15 --sort china_exposure_pct
 ```
 
@@ -167,9 +170,13 @@ with OpenPIT() as pit:
     # Nominal/TIPS/Breakeven yield curves & realized volatility cones/VRP
     curve = pit.rates_curve(as_of="2026-03-01")
     vol = pit.volatility_analytics(symbol="^GSPC", as_of="2026-03-01")
+    # Cost-input pricing power, 3-pillar thematic triangulation & dataset freshness SLA health
+    cost = pit.cost_input_exposure(ticker="DAL", as_of="2026-03-01")
+    theme = pit.theme_triangulation("AI", ["NVDA", "MSFT", "IBM", "UPS"], as_of="2026-03-01")
+    health = pit.dataset_health()
 ```
 
-## Call Any of the 14 Consolidated MCP Tools (or 94 Underlying Operations) from Python
+## Call Any of the 14 Consolidated MCP Tools (or 97 Underlying Operations) from Python
 
 Every tool exposed on the OpenPIT Remote MCP server (`https://api.ridireresearch.com/mcp`) can also be called directly from Python scripts, notebooks, or agent frameworks:
 

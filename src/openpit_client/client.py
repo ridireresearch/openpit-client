@@ -1006,7 +1006,7 @@ class OpenPIT:
         normalize_weights: bool = True,
         include_crisis_stress: bool = True,
     ) -> dict[str, Any]:
-        """PORT <GO> PIT portfolio risk, VaR/CVaR, factor betas, liquidity & crisis stress replays."""
+        """Institutional PIT portfolio risk, VaR/CVaR, factor betas, liquidity & crisis stress replays."""
         return self._post_json(
             "/v1/research/portfolio-risk",
             {
@@ -1055,7 +1055,7 @@ class OpenPIT:
         as_of: str,
         limit: int = 16,
     ) -> dict[str, Any]:
-        """ERN <GO> PIT earnings reaction matrix (1D move, gap/fade, 5D/21D PEAD, BMO/AMC & guidance)."""
+        """Institutional PIT earnings reaction matrix (1D move, gap/fade, 5D/21D PEAD, BMO/AMC & guidance)."""
         return self._post_json(
             "/v1/research/earnings/analytics",
             {"ticker": ticker, "cik": cik, "as_of": as_of, "limit": limit},
@@ -1068,7 +1068,7 @@ class OpenPIT:
         as_of: str,
         horizon_days: int = 120,
     ) -> dict[str, Any]:
-        """EVTS <GO> PIT watchlist catalyst calendar (earnings cadence, ex-dividends & FDA LOE cliffs)."""
+        """Institutional PIT watchlist catalyst calendar (earnings cadence, ex-dividends & FDA LOE cliffs)."""
         return self._post_json(
             "/v1/research/catalysts/calendar",
             {"tickers": list(tickers), "as_of": as_of, "horizon_days": horizon_days},
@@ -1089,7 +1089,7 @@ class OpenPIT:
         )
 
     def rates_curve(self, *, as_of: str) -> dict[str, Any]:
-        """CRVF <GO> PIT Nominal/Real TIPS/Breakeven Yield Curves, Spreads, Butterfly & Credit Cycle."""
+        """Institutional PIT Nominal/Real TIPS/Breakeven Yield Curves, Spreads, Butterfly & Credit Cycle."""
         return self._post_json("/v1/research/macro/rates-curve", {"as_of": as_of})
 
     def volatility_analytics(
@@ -1101,7 +1101,7 @@ class OpenPIT:
         as_of: str,
         lookback_years: int = 5,
     ) -> dict[str, Any]:
-        """GV <GO> PIT Realized Vol Cones (10D..252D), Parkinson/Garman-Klass OHLC Vol, VRP & Stock-Bond Corr."""
+        """PIT Realized Vol Cones (10D..252D), Parkinson/Garman-Klass OHLC Vol, VRP & Stock-Bond Corr."""
         return self._post_json(
             "/v1/research/prices/volatility",
             {
@@ -1112,3 +1112,45 @@ class OpenPIT:
                 "lookback_years": lookback_years,
             },
         )
+
+    def cost_input_exposure(
+        self,
+        *,
+        ticker: str | None = None,
+        cik: int | None = None,
+        as_of: str,
+        lookback_years: int = 10,
+    ) -> dict[str, Any]:
+        """PIT cost-input margin sensitivity (commodities, PPI, fuel, wages) & pricing-power score."""
+        return self._post_json(
+            "/v1/research/fundamentals/cost-input-exposure",
+            {
+                "ticker": ticker,
+                "cik": cik,
+                "as_of": as_of,
+                "lookback_years": lookback_years,
+            },
+        )
+
+    def theme_triangulation(
+        self,
+        theme: str,
+        tickers: Sequence[str],
+        *,
+        as_of: str,
+        lookback_days: int = 365,
+    ) -> dict[str, Any]:
+        """PIT 3-pillar thematic triangulation separating priced-in hype from underpriced adoption."""
+        return self._post_json(
+            "/v1/research/alt/theme-triangulation",
+            {
+                "theme": theme,
+                "tickers": list(tickers),
+                "as_of": as_of,
+                "lookback_days": lookback_days,
+            },
+        )
+
+    def dataset_health(self, *, as_of: str | None = None) -> dict[str, Any]:
+        """Automated dataset freshness SLAs, cross-sectional coverage anomaly checks & release notes."""
+        return self._post_json("/v1/research/catalog/dataset-health", {"as_of": as_of})

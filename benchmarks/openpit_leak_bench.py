@@ -2,10 +2,10 @@
 """OpenPIT Planted-Defect Leak Detection Benchmark (`openpit-leak-bench`).
 
 Pure Python stdlib (zero heavy dependencies required) — validates `openpit_client.audit`
-against 16 planted quant/PIT/accounting/LLM-leakage defects (target: 100% TPR) and 6 clean controls
+against 17 planted quant/PIT/accounting/LLM/additivity defects (target: 100% TPR) and 7 clean controls
 (target: 0% FPR), covering look-ahead leaks, restatements, cost collapse, same-bar timing leaks,
-cash-yield mirages, multiple-testing DSR overfitting (arXiv:2611.39297), and residual LLM Entity
-Neutering leakage (Engelberg et al., arXiv:2612.05165).
+cash-yield mirages, multiple-testing DSR overfitting (arXiv:2611.39297), residual LLM Entity Neutering
+leakage (Engelberg et al., arXiv:2612.05165), and redundant non-additive signals.
 
 Run directly::
 
@@ -285,6 +285,21 @@ def run_leak_benchmark() -> dict[str, Any]:
         ),
     )
 
+    # 17) Redundant non-additive signal duplicating existing Value+Momentum library
+    base_val = [rng.gauss(0.0, 1.0) for _ in range(120)]
+    base_mom = [rng.gauss(0.0, 1.0) for _ in range(120)]
+    redundant_sig = [0.85 * base_val[i] + 0.15 * rng.gauss(0.0, 1.0) for i in range(120)]
+    fwd_cs = [0.02 * base_val[i] + 0.015 * base_mom[i] + rng.gauss(0.0, 0.05) for i in range(120)]
+    _record_planted(
+        "redundant_non_additive_signal",
+        "check_signal_additivity",
+        AuditBundle(
+            candidate_signal=redundant_sig,
+            baseline_signals={"value": base_val, "momentum": base_mom},
+            forward_returns=fwd_cs,
+        ),
+    )
+
     clean_cases: list[dict[str, Any]] = []
 
     def _record_clean(case_id: str, guards: list[str], bundle: AuditBundle) -> None:
@@ -346,6 +361,19 @@ def run_leak_benchmark() -> dict[str, Any]:
                 "filing": "[REDACTED_FOR_BLIND_EVAL]",
                 "gross_margin_pct": 64.2,
             }
+        ),
+    )
+    # 7) Clean orthogonal additive signal with real incremental predictive R^2
+    ortho_alpha = [rng.gauss(0.0, 1.0) for _ in range(120)]
+    fwd_with_alpha = [fwd_cs[i] + 0.03 * ortho_alpha[i] for i in range(120)]
+    _record_clean(
+        "clean_orthogonal_additive_signal",
+        ["check_signal_additivity"],
+        AuditBundle(
+            candidate_signal=ortho_alpha,
+            baseline_signals={"value": base_val, "momentum": base_mom},
+            forward_returns=fwd_with_alpha,
+            horizon_ics={"1m": 0.048, "3m": 0.036, "6m": 0.021},
         ),
     )
 

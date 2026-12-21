@@ -211,6 +211,15 @@ class AuditBundle:
     # Engelberg et al. (arXiv:2612.05165) Entity Neutering residual-leakage audit inputs
     blind_texts: Any = None
     max_residual_leaks: int = 0
+    # Signal Additivity, Redundancy & Horizon-Decay audit inputs
+    candidate_signal: Any = None
+    baseline_signals: Mapping[str, Any] | Sequence[Any] | None = None
+    forward_returns: Any = None
+    horizon_ics: Mapping[str, float] | Sequence[float] | None = None
+    max_baseline_corr: float = 0.70
+    min_residual_ic: float = 0.015
+    min_incremental_r2: float = 0.002
+    min_ensemble_ir_lift: float = 0.05
 
 
 @dataclass
@@ -1951,6 +1960,262 @@ def guard_check_blind_neutering(bundle: AuditBundle) -> GuardResult:
 
 
 # ---------------------------------------------------------------------------
+# Guard #13: Signal Additivity & Redundancy Audit
+# ---------------------------------------------------------------------------
+
+
+def _pearson_corr(xs: list[float], ys: list[float]) -> float:
+    n = min(len(xs), len(ys))
+    if n < 3:
+        return 0.0
+    mx = sum(xs[:n]) / n
+    my = sum(ys[:n]) / n
+    num = sum((xs[i] - mx) * (ys[i] - my) for i in range(n))
+    dx = sum((xs[i] - mx) ** 2 for i in range(n))
+    dy = sum((ys[i] - my) ** 2 for i in range(n))
+    if dx <= 1e-18 or dy <= 1e-18:
+        return 0.0
+    return num / math.sqrt(dx * dy)
+
+
+def _ols_solve(x_cols: list[list[float]], y: list[float]) -> tuple[list[float], list[float], float]:
+    """Pure-Python OLS with intercept + tiny ridge stabilizer -> (coeffs, residuals, r2)."""
+    n = len(y)
+    k = len(x_cols)
+    # Design columns: [1.0, x_0, ..., x_{k-1}]
+    p = k + 1
+    xtx = [[0.0] * p for _ in range(p)]
+    xty = [0.0] * p
+    for i in range(n):
+        row = [1.0] + [x_cols[c][i] for c in range(k)]
+        yi = y[i]
+        for a in range(p):
+            xty[a] += row[a] * yi
+            ra = row[a]
+            for b in range(a, p):
+                xtx[a][b] += ra * row[b]
+    for a in range(p):
+        for b in range(a):
+            xtx[a][b] = xtx[b][a]
+        if a > 0:
+            xtx[a][a] += 1e-8  # numerical stabilizer against collinear baselines
+
+    # Gaussian elimination with partial pivoting
+    aug = [xtx[i] + [xty[i]] for i in range(p)]
+    for col in range(p):
+        piv = max(range(col, p), key=lambda r: abs(aug[r][col]))
+        aug[col], aug[piv] = aug[piv], aug[col]
+        denom = aug[col][col]
+        if abs(denom) < 1e-14:
+            continue
+        for j in range(col, p + 1):
+            aug[col][j] /= denom
+        for r in range(p):
+            if r != col and abs(aug[r][col]) > 1e-15:
+                fac = aug[r][col]
+                for j in range(col, p + 1):
+                    aug[r][j] -= fac * aug[col][j]
+
+    beta = [aug[i][p] for i in range(p)]
+    y_mean = sum(y) / max(n, 1)
+    ss_tot = sum((yi - y_mean) ** 2 for yi in y)
+    resids: list[float] = []
+    ss_res = 0.0
+    for i in range(n):
+        yhat = beta[0] + sum(beta[c + 1] * x_cols[c][i] for c in range(k))
+        e = y[i] - yhat
+        resids.append(e)
+        ss_res += e * e
+    r2 = max(0.0, 1.0 - (ss_res / ss_tot)) if ss_tot > 1e-18 else 0.0
+    return beta, resids, r2
+
+
+def _normalize_baseline_signals(raw: Any, expected_len: int) -> tuple[list[str], list[list[float]]] | None:
+    if raw is None:
+        return None
+    names: list[str] = []
+    cols: list[list[float]] = []
+    if isinstance(raw, Mapping):
+        for k, v in raw.items():
+            fl = _to_float_list(v)
+            if fl is not None and len(fl) == expected_len:
+                names.append(str(k))
+                cols.append(fl)
+    elif isinstance(raw, (list, tuple)):
+        for idx, v in enumerate(raw):
+            fl = _to_float_list(v)
+            if fl is not None and len(fl) == expected_len:
+                names.append(f"baseline_{idx + 1}")
+                cols.append(fl)
+    if not cols:
+        return None
+    return names, cols
+
+
+def guard_check_signal_additivity(bundle: AuditBundle) -> GuardResult:
+    """Guard #13: verify candidate signal is orthogonal & incrementally additive."""
+    cand = _to_float_list(bundle.candidate_signal)
+    if cand is None:
+        cand = _to_float_list(bundle.returns)
+    if cand is None or len(cand) < 15 or bundle.baseline_signals is None:
+        return GuardResult(
+            guard="check_signal_additivity",
+            status="INCOMPLETE",
+            message=(
+                "Provide `candidate_signal` (or `returns`, >= 15 obs) and `baseline_signals` "
+                "(existing factors or return streams) to audit orthogonal additivity."
+            ),
+            remediation="Pass `candidate_signal`, `baseline_signals` (dict of factor vectors), and optional `forward_returns`.",
+        )
+
+    parsed = _normalize_baseline_signals(bundle.baseline_signals, len(cand))
+    if parsed is None:
+        return GuardResult(
+            guard="check_signal_additivity",
+            status="INCOMPLETE",
+            message="No baseline signals matched the length of `candidate_signal`.",
+            remediation="Ensure every vector in `baseline_signals` has the exact same length as `candidate_signal`.",
+        )
+
+    b_names, b_cols = parsed
+    n = len(cand)
+
+    # 1. Redundancy check: pairwise correlation & multiple R^2 against baseline library
+    corrs = {b_names[j]: round(_pearson_corr(cand, b_cols[j]), 4) for j in range(len(b_names))}
+    most_corr_name = max(corrs, key=lambda k: abs(corrs[k]))
+    max_abs_corr = abs(corrs[most_corr_name])
+    _, ortho_cand, redundancy_r2 = _ols_solve(b_cols, cand)
+
+    # Optional Horizon-Decayed IC summary
+    horizon_summary: dict[str, Any] | None = None
+    if bundle.horizon_ics is not None:
+        if isinstance(bundle.horizon_ics, Mapping):
+            h_vals = [(str(k), float(v)) for k, v in bundle.horizon_ics.items()]
+        else:
+            h_vals = [(f"H{i + 1}", float(v)) for i, v in enumerate(bundle.horizon_ics)]
+        if h_vals:
+            weights_dec = [0.5 ** i for i in range(len(h_vals))]
+            w_tot = sum(weights_dec)
+            decayed_ic = sum(v * w for (_, v), w in zip(h_vals, weights_dec)) / w_tot
+            horizon_summary = {
+                "horizons": {k: round(v, 5) for k, v in h_vals},
+                "horizon_decayed_ic": round(decayed_ic, 5),
+            }
+
+    fwd = _to_float_list(bundle.forward_returns)
+    metrics: dict[str, Any] = {
+        "observations": n,
+        "baseline_count": len(b_names),
+        "baseline_correlations": corrs,
+        "most_correlated_baseline": most_corr_name,
+        "max_abs_corr": round(max_abs_corr, 4),
+        "max_allowed_corr": round(float(bundle.max_baseline_corr), 4),
+        "redundancy_r2": round(redundancy_r2, 4),
+    }
+    if horizon_summary is not None:
+        metrics["horizon_decay"] = horizon_summary
+
+    # Redundancy fail (even before predictive check: duplicate of existing factor!)
+    if max_abs_corr > float(bundle.max_baseline_corr) or redundancy_r2 > 0.65:
+        return GuardResult(
+            guard="check_signal_additivity",
+            status="FAIL",
+            message=(
+                f"Signal lacks originality/additivity: max |corr|={max_abs_corr:.2f} with '{most_corr_name}' "
+                f"(redundancy R^2={redundancy_r2:.2f}); signal is redundant with existing library."
+            ),
+            metrics=metrics,
+            remediation="Residualize candidate signal against existing factors or drop redundant dataset before onboarding.",
+        )
+
+    if fwd is not None and len(fwd) == n:
+        # Cross-sectional predictive mode: Raw IC, Orthogonal Residual IC & Incremental Predictive R^2
+        raw_ic = _pearson_corr(cand, fwd)
+        resid_ic = _pearson_corr(ortho_cand, fwd)
+        _, _, base_r2 = _ols_solve(b_cols, fwd)
+        _, _, comb_r2 = _ols_solve([*b_cols, cand], fwd)
+        inc_r2 = max(0.0, comb_r2 - base_r2)
+        metrics.update(
+            {
+                "mode": "cross_sectional_predictive",
+                "raw_ic": round(raw_ic, 5),
+                "orthogonal_residual_ic": round(resid_ic, 5),
+                "baseline_predictive_r2": round(base_r2, 5),
+                "combined_predictive_r2": round(comb_r2, 5),
+                "incremental_predictive_r2": round(inc_r2, 5),
+            }
+        )
+        if abs(resid_ic) < float(bundle.min_residual_ic) or inc_r2 < float(bundle.min_incremental_r2):
+            return GuardResult(
+                guard="check_signal_additivity",
+                status="FAIL",
+                message=(
+                    f"Candidate signal adds insufficient incremental predictive power: orthogonal residual IC="
+                    f"{resid_ic:+.4f}, delta R^2={inc_r2:.4f} (raw IC={raw_ic:+.4f})."
+                ),
+                metrics=metrics,
+                remediation="Verify economic intuition or blend only when orthogonal residual IC & incremental R^2 clear floors.",
+            )
+        return GuardResult(
+            guard="check_signal_additivity",
+            status="PASS",
+            message=(
+                f"Signal passed orthogonal additivity audit (max |corr|={max_abs_corr:.2f}, "
+                f"residual IC={resid_ic:+.4f}, incremental R^2=+{inc_r2:.4f})."
+            ),
+            metrics=metrics,
+        )
+
+    # Return-stream ensemble mode: orthogonal residual IR & ensemble IR lift over equal-weight baseline
+    ppy = max(int(bundle.periods_per_year), 1)
+    base_eq = [sum(b_cols[j][i] for j in range(len(b_cols))) / len(b_cols) for i in range(n)]
+    m_base = _compute_perf_metrics(base_eq, periods_per_year=ppy)
+    m_cand = _compute_perf_metrics(cand, periods_per_year=ppy)
+    m_ortho = _compute_perf_metrics(ortho_cand, periods_per_year=ppy)
+    # 75% baseline + 25% candidate ensemble
+    ens = [0.75 * base_eq[i] + 0.25 * cand[i] for i in range(n)]
+    m_ens = _compute_perf_metrics(ens, periods_per_year=ppy)
+
+    base_ir = float(m_base["sharpe"] or 0.0)
+    cand_ir = float(m_cand["sharpe"] or 0.0)
+    ortho_ir = float(m_ortho["sharpe"] or 0.0)
+    ens_ir = float(m_ens["sharpe"] or 0.0)
+    ir_lift = round(ens_ir - base_ir, 4)
+
+    metrics.update(
+        {
+            "mode": "return_stream_ensemble",
+            "baseline_ir": round(base_ir, 4),
+            "candidate_ir": round(cand_ir, 4),
+            "orthogonal_residual_ir": round(ortho_ir, 4),
+            "ensemble_75_25_ir": round(ens_ir, 4),
+            "ensemble_ir_lift": ir_lift,
+        }
+    )
+    if ortho_ir <= 0.10 and ir_lift < float(bundle.min_ensemble_ir_lift):
+        return GuardResult(
+            guard="check_signal_additivity",
+            status="FAIL",
+            message=(
+                f"Return stream adds no incremental ensemble value: orthogonal residual IR={ortho_ir:.2f}, "
+                f"ensemble IR lift={ir_lift:+.3f} (baseline IR={base_ir:.2f} -> {ens_ir:.2f})."
+            ),
+            metrics=metrics,
+            remediation="Require positive orthogonal residual alpha or meaningful ensemble IR lift before onboarding.",
+        )
+
+    return GuardResult(
+        guard="check_signal_additivity",
+        status="PASS",
+        message=(
+            f"Return stream passed additivity audit (max |corr|={max_abs_corr:.2f}, "
+            f"residual IR={ortho_ir:.2f}, ensemble IR lift={ir_lift:+.3f})."
+        ),
+        metrics=metrics,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Guard Registry & Public API
 # ---------------------------------------------------------------------------
 
@@ -1967,6 +2232,7 @@ _GUARD_REGISTRY: dict[str, Callable[[AuditBundle], GuardResult]] = {
     "check_accounting_sensitivity": guard_check_accounting_sensitivity,
     "check_deflated_sharpe": guard_check_deflated_sharpe,
     "check_blind_neutering": guard_check_blind_neutering,
+    "check_signal_additivity": guard_check_signal_additivity,
 }
 
 
@@ -2048,6 +2314,11 @@ def audit_strategy_payload(
     min_dsr: float = 0.95,
     blind_texts: Any = None,
     max_residual_leaks: int = 0,
+    candidate_signal: Sequence[float] | None = None,
+    baseline_signals: Mapping[str, Sequence[float]] | Sequence[Sequence[float]] | None = None,
+    forward_returns: Sequence[float] | None = None,
+    horizon_ics: Mapping[str, float] | Sequence[float] | None = None,
+    max_baseline_corr: float = 0.70,
     contract: Mapping[str, Any] | None = None,
     required_guards: Sequence[str] | None = None,
 ) -> dict[str, Any]:
@@ -2094,6 +2365,7 @@ def audit_strategy_payload(
         "check_accounting_sensitivity",
         "check_deflated_sharpe",
         "check_blind_neutering",
+        "check_signal_additivity",
     ]
     if required_guards is not None:
         unknown = [g for g in required_guards if g not in _GUARD_REGISTRY]
@@ -2149,6 +2421,11 @@ def audit_strategy_payload(
         min_dsr=float(min_dsr),
         blind_texts=blind_texts,
         max_residual_leaks=int(max_residual_leaks),
+        candidate_signal=candidate_signal,
+        baseline_signals=baseline_signals,
+        forward_returns=forward_returns,
+        horizon_ics=horizon_ics,
+        max_baseline_corr=float(max_baseline_corr),
     )
     report = check(bundle, guards=eval_guards)
     out = report.to_dict(required=required_guards)

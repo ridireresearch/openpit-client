@@ -145,6 +145,68 @@ def test_cli_port_curve_vol_pharma_tearsheet(capsys: object) -> None:
                     },
                 },
             )
+        if p == "/v1/research/fundamentals/cost-input-exposure":
+            return httpx.Response(
+                200,
+                json={
+                    "ticker": "DAL",
+                    "pricing_power_pass_through_score": 32.2,
+                    "pricing_power_tier": "COST_TAKER_VULNERABLE",
+                    "latest_gross_margin_pct": 18.4,
+                    "margin_compression_early_warning": {
+                        "status": "HIGH_COMPRESSION_RISK",
+                        "estimated_live_headwind_bps": -645.7,
+                    },
+                    "input_cost_sensitivities": [
+                        {
+                            "input_id": "retail_gasoline",
+                            "symbol": "GASREGW",
+                            "margin_bps_per_10pct_input_shock": -126.0,
+                            "margin_correlation": -0.61,
+                            "live_input_1y_chg_pct": 11.4,
+                            "exposure_classification": "COST_HEADWIND",
+                        }
+                    ],
+                },
+            )
+        if p == "/v1/research/alt/theme-triangulation":
+            return httpx.Response(
+                200,
+                json={
+                    "theme": "AI",
+                    "companies": [
+                        {
+                            "ticker": "UPS",
+                            "scores": {
+                                "fundamental_reality_score": 35.0,
+                                "alt_operational_score": 40.0,
+                                "market_pricing_sentiment_score": 100.0,
+                            },
+                            "narrative_minus_reality_gap": 63.2,
+                            "divergence_verdict": "NARRATIVE_AHEAD_OF_FUNDAMENTALS",
+                        }
+                    ],
+                },
+            )
+        if p == "/v1/research/catalog/dataset-health":
+            return httpx.Response(
+                200,
+                json={
+                    "overall_status": "HEALTHY",
+                    "healthy_planes": 11,
+                    "total_planes_checked": 11,
+                    "anomaly_count": 0,
+                    "planes": [
+                        {
+                            "dataset_id": "market_benchmarks",
+                            "max_date": "2026-12-21",
+                            "staleness_days": 0,
+                            "sla_days": 7,
+                            "status": "HEALTHY",
+                        }
+                    ],
+                },
+            )
         return httpx.Response(200, json={"ok": True})
 
     transport = httpx.MockTransport(handler)
@@ -167,3 +229,17 @@ def test_cli_port_curve_vol_pharma_tearsheet(capsys: object) -> None:
         assert main(["--as-of", "2026-03-01", "--json", "vol", "^GSPC"], client=pit) == 0
         vol_json = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
         assert vol_json["cross_asset_vol_regime"]["spx_volatility_risk_premium_pts"] == 6.97
+
+        assert main(["--as-of", "2026-03-01", "--no-color", "cost", "DAL"], client=pit) == 0
+        out_cost = capsys.readouterr().out  # type: ignore[attr-defined]
+        assert "COST_TAKER_VULNERABLE" in out_cost
+        assert "HIGH_COMPRESSION_RISK" in out_cost
+
+        assert main(["--as-of", "2026-03-01", "--no-color", "theme", "AI", "UPS"], client=pit) == 0
+        out_theme = capsys.readouterr().out  # type: ignore[attr-defined]
+        assert "NARRATIVE_AHEAD_OF_FUNDAMENTALS" in out_theme
+
+        assert main(["--as-of", "2026-12-21", "--no-color", "health"], client=pit) == 0
+        out_health = capsys.readouterr().out  # type: ignore[attr-defined]
+        assert "market_benchmarks" in out_health
+        assert "11/11" in out_health

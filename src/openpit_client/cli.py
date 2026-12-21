@@ -124,7 +124,7 @@ def _cmd_tearsheet(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
 
     ind = graph.get("industry_standardized") or {}
     if ind.get("by_sector_pct"):
-        print(f"\n{st.bold('  REVENUE-STANDARDIZED INDUSTRY MIX (BICS/RBICS EQUIV)')}")
+        print(f"\n{st.bold('  REVENUE-STANDARDIZED INDUSTRY MIX (3-LEVEL TAXONOMY)')}")
         for sec, pct in ind["by_sector_pct"].items():
             print(f"    {sec:28s} {_bar(float(pct), 18)}  {float(pct):6.2f}%")
 
@@ -466,11 +466,75 @@ def _cmd_screen(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
     return None
 
 
+def _cmd_cost(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
+    tk = args.ticker.strip().upper()
+    ce = pit.cost_input_exposure(ticker=tk, as_of=args.as_of, lookback_years=args.years)
+    if args.json:
+        return ce
+
+    _header(st, "COST INPUT", f"{tk} — Cost-Input Margin Sensitivity & Pricing Power", args.as_of)
+    warn = ce.get("margin_compression_early_warning") or {}
+    print(
+        f"  Pricing Power: {st.emerald(str(ce.get('pricing_power_pass_through_score')) + '/100')} "
+        f"({ce.get('pricing_power_tier')})  |  Latest GM: {_fmt_pct(ce.get('latest_gross_margin_pct'))}  |  "
+        f"Compression Risk: {st.amber(str(warn.get('status')))} ({warn.get('estimated_live_headwind_bps')} bps)"
+    )
+    print(f"\n  {'INPUT':26s} {'SYM':8s} {'BPS/+10%':>10s} {'CORR':>7s} {'1Y CHG':>9s} {'CLASS':18s}")
+    for s in ce.get("input_cost_sensitivities", []):
+        bps = s.get("margin_bps_per_10pct_input_shock")
+        bps_s = f"{float(bps):+.1f}bp" if bps is not None else "—"
+        print(
+            f"  {str(s['input_id'])[:26]:26s} {str(s['symbol']):8s} {bps_s:>10s} "
+            f"{str(s.get('margin_correlation') or '—'):>7s} {_fmt_pct(s.get('live_input_1y_chg_pct'), signed=True):>9s} "
+            f"{str(s.get('exposure_classification')):18s}"
+        )
+    return None
+
+
+def _cmd_theme(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
+    tks = [t.strip().upper() for t in args.tickers]
+    tt = pit.theme_triangulation(args.theme, tks, as_of=args.as_of, lookback_days=args.lookback)
+    if args.json:
+        return tt
+
+    _header(st, "THEME", f"3-Pillar Thematic Triangulation — '{tt.get('theme')}' ({len(tks)} tickers)", args.as_of)
+    print(f"  {'TICKER':8s} {'FUND':>6s} {'ALT':>6s} {'MKT':>6s} {'GAP':>7s} {'VERDICT':32s}")
+    for c in tt.get("companies", []):
+        sc = c.get("scores") or {}
+        gap = float(c.get("narrative_minus_reality_gap") or 0.0)
+        v = str(c.get("divergence_verdict"))
+        v_s = st.emerald(v) if v == "UNDERPRICED_FUNDAMENTAL_ADOPTION" else (st.amber(v) if v == "NARRATIVE_AHEAD_OF_FUNDAMENTALS" else v)
+        print(
+            f"  {str(c['ticker']):8s} {float(sc.get('fundamental_reality_score') or 0):6.1f} "
+            f"{float(sc.get('alt_operational_score') or 0):6.1f} {float(sc.get('market_pricing_sentiment_score') or 0):6.1f} "
+            f"{gap:+7.1f}  {v_s}"
+        )
+    return None
+
+
+def _cmd_health(pit: OpenPIT, args: argparse.Namespace, st: _Style) -> Any:
+    dh = pit.dataset_health(as_of=args.as_of)
+    if args.json:
+        return dh
+
+    _header(st, "HEALTH", f"Dataset Freshness SLAs & Coverage Anomalies ({dh.get('overall_status')})", args.as_of)
+    print(f"  Healthy Planes: {dh.get('healthy_planes')}/{dh.get('total_planes_checked')}  |  Anomalies: {dh.get('anomaly_count')}")
+    print(f"\n  {'DATASET':32s} {'MAX DATE':12s} {'STALE':>7s} {'SLA':>6s} {'STATUS':14s}")
+    for p in dh.get("planes", []):
+        st_s = str(p.get("status"))
+        badge = st.emerald(st_s) if st_s == "HEALTHY" else st.amber(st_s)
+        print(
+            f"  {str(p['dataset_id'])[:32]:32s} {str(p.get('max_date') or '—'):12s} "
+            f"{str(p.get('staleness_days')) + 'd':>7s} {str(p.get('sla_days')) + 'd':>6s} {badge}"
+        )
+    return None
+
+
 def build_parser() -> argparse.ArgumentParser:
     today_s = date.today().isoformat()
     p = argparse.ArgumentParser(
         prog="openpit",
-        description="OpenPIT Institutional Terminal CLI (<GO> screens for quants & analysts).",
+        description="OpenPIT Institutional Terminal CLI (point-in-time screens for quants & analysts).",
     )
     p.add_argument("--version", action="version", version=f"openpit-client {__version__}")
     p.add_argument("--api-key", default=None, help="OpenPIT API key (or set OPENPIT_API_KEY).")
@@ -481,37 +545,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = p.add_subparsers(dest="command", required=True)
 
-    sp = sub.add_parser("tearsheet", help="DES/KG <GO>: 1-call company graph, KPIs, segments & 13F holders.")
+    sp = sub.add_parser("tearsheet", help="1-call company knowledge graph, sector KPIs, segments & 13F holders.")
     sp.add_argument("ticker", help="US ticker symbol (e.g. AAPL).")
 
-    sp = sub.add_parser("port", help="PORT <GO>: portfolio VaR/CVaR, risk contribution, GEO/BICS & crisis stress.")
+    sp = sub.add_parser("port", help="Portfolio VaR/CVaR, calm/stress regime risk, reliability gate & crisis replays.")
     sp.add_argument("holdings", nargs="+", help="Holdings as TICKER:WEIGHT (e.g. NVDA:25 AMZN:25 AAPL:20).")
     sp.add_argument("--lookback", type=int, default=252, help="Trading-day lookback (default: 252).")
     sp.add_argument("--benchmark", default="^GSPC", help="Benchmark symbol (default: ^GSPC).")
     sp.add_argument("--nav", type=float, default=10_000_000.0, help="Portfolio NAV USD for liquidity DTL.")
 
-    sub.add_parser("curve", help="CRVF <GO>: Nominal/TIPS/Breakeven yield curves, butterfly & credit cycle.")
+    sub.add_parser("curve", help="Nominal/TIPS/Breakeven yield curves, butterfly & credit cycle.")
 
-    sp = sub.add_parser("vol", help="GV <GO>: Realized volatility cones (10D..252D), OHLC vol & VRP.")
+    sp = sub.add_parser("vol", help="Realized volatility cones (10D..252D), OHLC vol & VRP.")
     sp.add_argument("target", help="Ticker or benchmark symbol (e.g. ^GSPC, NVDA, TLT).")
     sp.add_argument("--years", type=int, default=5, help="Lookback years for vol cones (default: 5).")
 
-    sp = sub.add_parser("credit", help="CRPR/CACS <GO>: KMV-Merton DTD, synthetic rating, Form 144 & dilution radar.")
+    sp = sub.add_parser("credit", help="KMV-Merton DTD, synthetic rating, Form 144 & dilution radar.")
     sp.add_argument("ticker", help="US ticker symbol (e.g. AAPL, F, PLTR).")
 
-    sp = sub.add_parser("pharma", help="FDA LOE <GO>: Official FDA Orange Book approved drugs & patent cliffs.")
+    sp = sub.add_parser("pharma", help="Official FDA Orange Book approved drugs & patent LOE cliffs.")
     sp.add_argument("ticker", help="Biopharma ticker (e.g. LLY, ABBV, PFE).")
     sp.add_argument("--limit", type=int, default=12, help="Max drug rows to print.")
 
-    sp = sub.add_parser("earnings", help="ERN <GO>: Historical 1D move, gap/fade, 5D/21D PEAD & guidance.")
+    sp = sub.add_parser("earnings", help="Historical 1D move, gap/fade, 5D/21D PEAD & guidance.")
     sp.add_argument("ticker", help="US ticker symbol (e.g. NVDA).")
     sp.add_argument("--limit", type=int, default=12, help="Max earnings events.")
 
-    sp = sub.add_parser("calendar", help="EVTS <GO>: Watchlist earnings, ex-dividend & FDA LOE catalyst calendar.")
+    sp = sub.add_parser("calendar", help="Watchlist earnings, ex-dividend & FDA LOE catalyst calendar.")
     sp.add_argument("tickers", nargs="+", help="Watchlist tickers (e.g. NVDA AAPL LLY ABBV).")
     sp.add_argument("--horizon", type=int, default=120, help="Forward horizon in days (default: 120).")
 
-    sp = sub.add_parser("screen", help="EQS <GO>: Cross-sectional PIT equity screener (GEO, Rule of 40, SBC, P/E).")
+    sp = sub.add_parser("screen", help="Cross-sectional PIT equity screener (GEO, Rule of 40, SBC, P/E).")
     sp.add_argument("--universe", default="SPX", help="Index universe: SPX, NDX, RAY.")
     sp.add_argument("--china-min", type=float, default=None, help="Min China revenue exposure %%.")
     sp.add_argument("--rule40-min", type=float, default=None, help="Min Rule of 40 score.")
@@ -520,6 +584,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--roe-min", type=float, default=None, help="Min ROE (decimal).")
     sp.add_argument("--sort", default="piotroski_f", help="Sort column (default: piotroski_f).")
     sp.add_argument("--limit", type=int, default=15, help="Max rows to display.")
+
+    sp = sub.add_parser("cost", help="Cost-input margin sensitivity (oil/copper/PPI/wages) & pricing power.")
+    sp.add_argument("ticker", help="US ticker symbol (e.g. DAL, CAT, AAPL).")
+    sp.add_argument("--years", type=int, default=10, help="Lookback years (default: 10).")
+
+    sp = sub.add_parser("theme", help="3-pillar thematic triangulation separating hype from fundamental adoption.")
+    sp.add_argument("theme", help="Theme keyword (e.g. 'AI', 'data center', 'GLP-1', 'tariff').")
+    sp.add_argument("tickers", nargs="+", help="1-25 tickers to compare.")
+    sp.add_argument("--lookback", type=int, default=365, help="Filing lookback days (default: 365).")
+
+    sub.add_parser("health", help="Automated dataset freshness SLAs, coverage anomalies & release changelog.")
 
     return p
 
@@ -539,6 +614,9 @@ def main(argv: list[str] | None = None, *, client: OpenPIT | None = None) -> int
         "earnings": _cmd_earnings,
         "calendar": _cmd_calendar,
         "screen": _cmd_screen,
+        "cost": _cmd_cost,
+        "theme": _cmd_theme,
+        "health": _cmd_health,
     }
 
     try:
